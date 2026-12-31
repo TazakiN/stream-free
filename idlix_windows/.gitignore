@@ -1,0 +1,10 @@
+﻿/target/
+/dist/
+/runtime/
+/turnstile_helper/bin/
+/turnstile_helper/obj/
+/turnstile_helper/runtimes/
+/turnstile_helper/*.exe
+/turnstile_helper/*.dll
+/turnstile_helper/*.pdb
+/turnstile_helper/*.json
