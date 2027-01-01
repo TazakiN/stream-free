@@ -179,6 +179,23 @@ pub fn enable_dark_titlebar(hwnd: HWND) {
     }
 }
 
+/// Extend DWM frame 1px into the top of the client area so a borderless
+/// `WS_OVERLAPPEDWINDOW` (with custom `WM_NCCALCSIZE`) preserves Windows 11
+/// rounded corners, drop shadow, and Aero Snap animations.
+pub fn extend_frame_into_client(hwnd: HWND) {
+    use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+    use windows::Win32::UI::Controls::MARGINS;
+    unsafe {
+        let margins = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 1,
+            cyBottomHeight: 0,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+}
+
 pub struct D2DResources {
     pub factory: ID2D1Factory,
     pub write: IDWriteFactory,
@@ -375,6 +392,39 @@ impl D2DResources {
             if let Some(b) = self.solid_brush(t, color) {
                 unsafe {
                     t.DrawRoundedRectangle(&rect, &b, width, None);
+                }
+            }
+        }
+    }
+
+    pub fn draw_line(
+        &self,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        color: D2D1_COLOR_F,
+        width: f32,
+    ) {
+        if let Some(t) = &self.target {
+            if let Some(b) = self.solid_brush(t, color) {
+                let mut pts = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default();
+                pts.startPoint.X = x0;
+                pts.startPoint.Y = y0;
+                pts.endPoint.X = x1;
+                pts.endPoint.Y = y1;
+                unsafe {
+                    t.DrawLine(pts.startPoint, pts.endPoint, &b, width, None);
+                }
+            }
+        }
+    }
+
+    pub fn stroke_rect(&self, rect: D2D_RECT_F, color: D2D1_COLOR_F, width: f32) {
+        if let Some(t) = &self.target {
+            if let Some(b) = self.solid_brush(t, color) {
+                unsafe {
+                    t.DrawRectangle(&rect, &b, width, None);
                 }
             }
         }

@@ -14,7 +14,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
-    InvalidateRect, MonitorFromWindow, SetBkColor, SetTextColor, CLEARTYPE_QUALITY,
+    InvalidateRect, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor, CLEARTYPE_QUALITY,
     CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, GetMonitorInfoW, HBRUSH, HDC, HFONT, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
 };
@@ -22,24 +22,27 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL,
-    VK_MENU, VK_SHIFT,
+    GetFocus, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsZoomed, KillTimer,
-    LoadCursorW, LoadIconW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsZoomed,
+    KillTimer, LoadCursorW, LoadIconW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
     SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
     CW_USEDEFAULT, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GWLP_USERDATA,
-    GWLP_WNDPROC, GWL_STYLE, HMENU, HWND_TOP, IDC_ARROW, IDC_HAND, IDI_APPLICATION, MF_CHECKED,
-    MF_STRING, MINMAXINFO, MSG, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOOWNERZORDER, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TPM_TOPALIGN, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
-    WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
-    WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    GWLP_WNDPROC, GWL_STYLE, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
+    HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND,
+    IDI_APPLICATION, MF_CHECKED, MF_STRING, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SIZE_MINIMIZED,
+    SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSW, WNDPROC,
+    WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 pub mod dialogs;
@@ -53,10 +56,15 @@ use self::state::{
     apply_preset_to_filter, build_season_playlist, episode_meta_json, item_meta_json,
     parse_cli_args, parse_deep_link, resolve_genre_param, AppState, CliCommand, FilterMenuKind,
     GpuBitmapCache, HitAction, PersonalizedRow, Route, Tab, UiMessage,
-    GPU_CACHE_MAX_BYTES_LOW, GPU_CACHE_MAX_ENTRIES_LOW, PLAYER_BAR_H,
+    GPU_CACHE_MAX_BYTES_LOW, GPU_CACHE_MAX_ENTRIES_LOW, PLAYER_BAR_H, TOP_BAR_H,
 };
-use self::theme::{colorref, enable_dark_titlebar, D2DResources, FontRegistrar, BG, TEXT_PRIMARY};
-use self::views::{render_frame, search_edit_rect, RenderCtx, WM_IMAGE_READY};
+use self::theme::{
+    colorref, enable_dark_titlebar, extend_frame_into_client, D2DResources, FontRegistrar, BG,
+    TEXT_PRIMARY,
+};
+use self::views::{
+    render_frame, search_edit_rect, window_maximize_rect, RenderCtx, WM_IMAGE_READY,
+};
 
 const WND_CLASS: PCWSTR = w!("IdlixWindowsMainWnd");
 const MUTEX_NAME: PCWSTR = w!("Local\\IDLIX_Windows_SingleInstance");
@@ -218,6 +226,7 @@ struct App {
     saved_placement_rect: Option<RECT>,
     saved_style: isize,
     tracking_mouse: bool,
+    tracking_nc_mouse: bool,
     suppress_edit_change: bool,
     in_minimize: bool,
     hand_cursor: bool,
@@ -268,7 +277,7 @@ impl App {
                 let _ = ShowWindow(self.search_edit, SW_HIDE);
                 return;
             }
-            let (x, y, w, h) = search_edit_rect(self.state.client_w);
+            let (x, y, w, h) = search_edit_rect(self.state.client_w, self.state.is_fullscreen);
             let _ = MoveWindow(self.search_edit, x, y, w, h, true);
             let _ = ShowWindow(self.search_edit, SW_SHOW);
         }
@@ -1094,9 +1103,12 @@ impl App {
                     (r.bottom - r.top).max(480),
                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
                 );
+                extend_frame_into_client(self.hwnd);
                 self.state.is_fullscreen = false;
+                self.state.window_maximized = IsZoomed(self.hwnd).as_bool();
             }
             self.player.overlay.is_fullscreen = self.state.is_fullscreen;
+            self.layout_search_edit();
         }
     }
 
@@ -1531,6 +1543,20 @@ impl App {
                 self.player.resize(self.player_target_rect());
                 self.invalidate();
             }
+            HitAction::WindowMinimize => unsafe {
+                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+            },
+            HitAction::WindowMaximize => unsafe {
+                let cmd = if IsZoomed(self.hwnd).as_bool() {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                };
+                let _ = ShowWindow(self.hwnd, cmd);
+            },
+            HitAction::WindowClose => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
         }
     }
 
@@ -1755,6 +1781,16 @@ pub fn run(args: &[String]) -> Result<()> {
             None,
         )?;
         enable_dark_titlebar(hwnd);
+        extend_frame_into_client(hwnd);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        );
 
         // Native dark Search EDIT control
         let edit_font = CreateFontW(
@@ -1801,6 +1837,7 @@ pub fn run(args: &[String]) -> Result<()> {
 
         let mut app_state = AppState::new();
         app_state.reload_library(store);
+        app_state.window_maximized = settings.window_maximized;
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
         app_state.client_w = (rc.right - rc.left).max(1) as f32;
@@ -1822,6 +1859,7 @@ pub fn run(args: &[String]) -> Result<()> {
             saved_placement_rect: None,
             saved_style: 0,
             tracking_mouse: false,
+            tracking_nc_mouse: false,
             suppress_edit_change: false,
             in_minimize: false,
             hand_cursor: false,
@@ -1929,6 +1967,20 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     let app_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut App;
+    if message == WM_NCCALCSIZE && wparam.0 != 0 {
+        let is_popup = (GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_POPUP.0) != 0;
+        if !is_popup && IsZoomed(hwnd).as_bool() {
+            let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+            let pad = GetSystemMetrics(SM_CXPADDEDBORDER);
+            let cx = GetSystemMetrics(SM_CXFRAME) + pad;
+            let cy = GetSystemMetrics(SM_CYFRAME) + pad;
+            params.rgrc[0].left += cx;
+            params.rgrc[0].right -= cx;
+            params.rgrc[0].top += cy;
+            params.rgrc[0].bottom -= cy;
+        }
+        return LRESULT(0);
+    }
     if message == WM_GETMINMAXINFO {
         let info = lparam.0 as *mut MINMAXINFO;
         if !info.is_null() {
@@ -1965,6 +2017,7 @@ unsafe extern "system" fn window_proc(
             let h = ((lparam.0 as u32 >> 16) & 0xffff).max(1);
             app.state.client_w = w as f32;
             app.state.client_h = h as f32;
+            app.state.window_maximized = IsZoomed(hwnd).as_bool();
             if !was_min {
                 let _ = app.d2d.resize(w, h);
             }
@@ -2123,6 +2176,132 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(1)
         }
+        WM_NCHITTEST => {
+            if app.state.is_fullscreen {
+                return LRESULT(HTCLIENT as isize);
+            }
+            let mut pt = POINT {
+                x: (lparam.0 as i32 as i16) as i32,
+                y: ((lparam.0 as i32 >> 16) as i16) as i32,
+            };
+            let _ = ScreenToClient(hwnd, &mut pt);
+            let x = pt.x;
+            let y = pt.y;
+            let cw = app.state.client_w as i32;
+            let ch = app.state.client_h as i32;
+
+            // Resize borders when not maximized
+            if !IsZoomed(hwnd).as_bool() {
+                let border = 6;
+                let left = x < border;
+                let right = x >= cw - border;
+                let top = y < border;
+                let bottom = y >= ch - border;
+                if top && left {
+                    return LRESULT(HTTOPLEFT as isize);
+                }
+                if top && right {
+                    return LRESULT(HTTOPRIGHT as isize);
+                }
+                if bottom && left {
+                    return LRESULT(HTBOTTOMLEFT as isize);
+                }
+                if bottom && right {
+                    return LRESULT(HTBOTTOMRIGHT as isize);
+                }
+                if top {
+                    return LRESULT(HTTOP as isize);
+                }
+                if bottom {
+                    return LRESULT(HTBOTTOM as isize);
+                }
+                if left {
+                    return LRESULT(HTLEFT as isize);
+                }
+                if right {
+                    return LRESULT(HTRIGHT as isize);
+                }
+            }
+
+            let bar_h = if app.state.player_active {
+                PLAYER_BAR_H
+            } else {
+                TOP_BAR_H
+            };
+            if y >= 0 && (y as f32) < bar_h {
+                // Return HTMAXBUTTON over Maximize/Restore so Windows 11 Snap Layouts work on hover
+                let max_r = window_maximize_rect(app.state.client_w, app.state.player_active);
+                let fx = x as f32;
+                let fy = y as f32;
+                if fx >= max_r.left && fx <= max_r.right && fy >= max_r.top && fy <= max_r.bottom {
+                    return LRESULT(HTMAXBUTTON as isize);
+                }
+                // Interactive top bar controls remain normal client clicks
+                if app.state.hit_test(fx, fy).is_some() {
+                    return LRESULT(HTCLIENT as isize);
+                }
+                if !app.state.player_active {
+                    let (ex, ey, ew, eh) =
+                        search_edit_rect(app.state.client_w, app.state.is_fullscreen);
+                    if x >= ex - 10 && x <= ex + ew + 10 && y >= ey - 3 && y <= ey + eh + 3 {
+                        return LRESULT(HTCLIENT as isize);
+                    }
+                }
+                // Empty space in top bar acts as draggable window caption
+                return LRESULT(HTCAPTION as isize);
+            }
+
+            LRESULT(HTCLIENT as isize)
+        }
+        WM_NCMOUSEMOVE => {
+            if wparam.0 == HTMAXBUTTON as usize {
+                if !app.tracking_nc_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                    app.tracking_nc_mouse = true;
+                }
+                if app.state.hovered_target != Some(HitAction::WindowMaximize) {
+                    app.state.hovered_target = Some(HitAction::WindowMaximize);
+                    app.invalidate();
+                }
+                return LRESULT(0);
+            }
+            if app.state.hovered_target.take().is_some() {
+                app.invalidate();
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+        WM_NCMOUSELEAVE => {
+            app.tracking_nc_mouse = false;
+            if app.state.hovered_target == Some(HitAction::WindowMaximize) {
+                app.state.hovered_target = None;
+                app.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_NCLBUTTONDOWN => {
+            if wparam.0 == HTMAXBUTTON as usize {
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
+        WM_NCLBUTTONUP => {
+            if wparam.0 == HTMAXBUTTON as usize {
+                let cmd = if IsZoomed(hwnd).as_bool() {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                };
+                let _ = ShowWindow(hwnd, cmd);
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, message, wparam, lparam)
+        }
         WM_MOUSEMOVE => {
             if !app.tracking_mouse {
                 let mut tme = TRACKMOUSEEVENT {
@@ -2139,7 +2318,12 @@ unsafe extern "system" fn window_proc(
             app.state.mouse_x = x;
             app.state.mouse_y = y;
             let next = app.state.hit_test(x, y);
-            let is_hand = next.is_some();
+            let is_hand = next.as_ref().is_some_and(|a| {
+                !matches!(
+                    a,
+                    HitAction::WindowMinimize | HitAction::WindowMaximize | HitAction::WindowClose
+                )
+            });
             if is_hand != app.hand_cursor {
                 app.hand_cursor = is_hand;
                 let cur = LoadCursorW(None, if is_hand { IDC_HAND } else { IDC_ARROW }).unwrap_or_default();

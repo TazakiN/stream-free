@@ -15,7 +15,7 @@ use super::state::{
     item_meta_json, progress_meta_json, truncate_chars, year_of, AppState,
     BitmapKey, FilterMenuKind, GpuBitmapCache, HitAction, LibTab, Route, SearchFilter, Tab,
     CATALOG_PRESETS, MOOD_GENRES, PAGE_PAD_X, PLAYER_BAR_H, POPULAR_FILTERS, SORT_OPTIONS,
-    TABS, TOP_BAR_H,
+    TABS, TOP_BAR_H, WIN_BTN_W, WIN_CONTROLS_W,
 };
 use super::theme::{
     rgba, D2DResources, ACCENT, ACCENT_HOVER, BG, BORDER, FOCUS_RING, GLASS, GLASS_HOVER, GOLD,
@@ -238,17 +238,113 @@ fn pop_clip(d2d: &D2DResources) {
 }
 
 /// Computes the exact Win32 rect for the native Search `EDIT` box in the top bar.
-pub fn search_edit_rect(client_w: f32) -> (i32, i32, i32, i32) {
-    let right_icons_w = 132.0; // Refresh + ? + Settings + pad
-    let edit_w = if client_w >= 1120.0 {
-        230.0
-    } else if client_w >= 920.0 {
-        175.0
+pub fn search_edit_rect(client_w: f32, is_fullscreen: bool) -> (i32, i32, i32, i32) {
+    let right_icons_w = if is_fullscreen {
+        132.0 // Refresh + ? + Settings + pad
     } else {
-        120.0
+        132.0 + WIN_CONTROLS_W + 14.0 // + divider + Minimize/Maximize/Close
     };
-    let x = (client_w - right_icons_w - edit_w - 8.0).max(520.0);
+    let edit_w = if client_w >= 1220.0 {
+        220.0
+    } else if client_w >= 1040.0 {
+        165.0
+    } else if client_w >= 880.0 {
+        120.0
+    } else {
+        92.0
+    };
+    let max_right = (client_w - right_icons_w - 8.0).max(0.0);
+    let x = (max_right - edit_w).max(0.0);
     (x as i32, 16, edit_w as i32, 28)
+}
+
+/// Computes the exact rect for the Maximize/Restore button in the integrated title bar
+/// (used by `WM_NCHITTEST` to return `HTMAXBUTTON` for Windows 11 Snap Layouts).
+pub fn window_maximize_rect(client_w: f32, player_active: bool) -> D2D_RECT_F {
+    let bar_h = if player_active { PLAYER_BAR_H } else { TOP_BAR_H };
+    rect_f(client_w - WIN_BTN_W * 2.0, 0.0, WIN_BTN_W, bar_h)
+}
+
+fn render_window_controls(ctx: &RenderCtx<'_>, state: &mut AppState, w: f32, bar_h: f32) {
+    if state.is_fullscreen {
+        return;
+    }
+
+    // Subtle vertical divider separating app actions from window controls
+    let div_x = (w - WIN_CONTROLS_W - 8.0).round() + 0.5;
+    let div_pad = (bar_h * 0.28).round();
+    ctx.d2d
+        .draw_line(div_x, div_pad, div_x, bar_h - div_pad, HAIRLINE, 1.0);
+
+    let buttons = [
+        (w - WIN_BTN_W * 3.0, HitAction::WindowMinimize),
+        (w - WIN_BTN_W * 2.0, HitAction::WindowMaximize),
+        (w - WIN_BTN_W, HitAction::WindowClose),
+    ];
+
+    for (bx, action) in buttons {
+        let r = rect_f(bx, 0.0, WIN_BTN_W, bar_h);
+        let hovered = state.hovered_target.as_ref() == Some(&action);
+        let is_close = action == HitAction::WindowClose;
+
+        if hovered {
+            let bg = if is_close {
+                rgba(0xe8, 0x11, 0x23, 0.92)
+            } else {
+                rgba(0xff, 0xff, 0xff, 0.11)
+            };
+            fill_rect(ctx.d2d, r, bg);
+        }
+
+        let fg = if hovered {
+            TEXT_PRIMARY
+        } else {
+            rgba(0xe4, 0xe4, 0xe7, 0.88)
+        };
+        let cx = (bx + WIN_BTN_W * 0.5).floor();
+        let cy = (bar_h * 0.5).floor();
+
+        match action {
+            HitAction::WindowMinimize => {
+                ctx.d2d
+                    .draw_line(cx - 5.0, cy + 0.5, cx + 5.0, cy + 0.5, fg, 1.15);
+            }
+            HitAction::WindowMaximize => {
+                if state.window_maximized {
+                    // Overlapping restore squares (front + back)
+                    let front = D2D_RECT_F {
+                        left: cx - 5.0 + 0.5,
+                        top: cy - 3.0 + 0.5,
+                        right: cx + 3.0 - 0.5,
+                        bottom: cy + 5.0 - 0.5,
+                    };
+                    ctx.d2d.stroke_rect(front, fg, 1.1);
+                    // Top & right edges of the back square
+                    ctx.d2d
+                        .draw_line(cx - 2.5, cy - 4.5, cx + 4.5, cy - 4.5, fg, 1.1);
+                    ctx.d2d
+                        .draw_line(cx + 4.5, cy - 4.5, cx + 4.5, cy + 2.5, fg, 1.1);
+                } else {
+                    let sq = D2D_RECT_F {
+                        left: cx - 4.5,
+                        top: cy - 4.5,
+                        right: cx + 4.5,
+                        bottom: cy + 4.5,
+                    };
+                    ctx.d2d.stroke_rect(sq, fg, 1.1);
+                }
+            }
+            HitAction::WindowClose => {
+                ctx.d2d
+                    .draw_line(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, fg, 1.2);
+                ctx.d2d
+                    .draw_line(cx + 4.5, cy - 4.5, cx - 4.5, cy + 4.5, fg, 1.2);
+            }
+            _ => {}
+        }
+
+        state.add_hit(r, action);
+    }
 }
 
 /// Render the entire main frame (either Player Overlay or Browse/Detail UI).
@@ -428,7 +524,7 @@ fn render_top_bar(ctx: &RenderCtx<'_>, state: &mut AppState, w: f32, has_hero: b
     }
 
     // Sleek dark pill frame around the native Search EDIT control
-    let (ex, ey, ew, eh) = search_edit_rect(w);
+    let (ex, ey, ew, eh) = search_edit_rect(w, state.is_fullscreen);
     let box_r = rrect((ex - 10) as f32, (ey - 3) as f32, (ew + 20) as f32, (eh + 6) as f32, 17.0);
     ctx.d2d.fill_rounded_rect(box_r, rgba(0x17, 0x17, 0x1b, 0.96));
     ctx.d2d.stroke_rounded_rect(
@@ -438,7 +534,12 @@ fn render_top_bar(ctx: &RenderCtx<'_>, state: &mut AppState, w: f32, has_hero: b
     );
 
     // Right-side utility buttons: Refresh, Shortcuts, Settings (circular glass)
-    let mut rx = w - 122.0;
+    let right_offset = if state.is_fullscreen {
+        122.0
+    } else {
+        122.0 + WIN_CONTROLS_W + 14.0
+    };
+    let mut rx = w - right_offset;
     for (lbl, action) in [
         ("↻", HitAction::Refresh),
         ("?", HitAction::ShowShortcuts),
@@ -462,10 +563,13 @@ fn render_top_bar(ctx: &RenderCtx<'_>, state: &mut AppState, w: f32, has_hero: b
         );
         rx += 38.0;
     }
+
+    // Integrated Windows minimize / maximize-restore / close controls
+    render_window_controls(ctx, state, w, TOP_BAR_H);
 }
 
 fn render_search_dropdown(ctx: &mut RenderCtx<'_>, state: &mut AppState, w: f32) {
-    let (ex, ey, ew, eh) = search_edit_rect(w);
+    let (ex, ey, ew, eh) = search_edit_rect(w, state.is_fullscreen);
     let drop_w = (ew as f32 + 130.0).max(330.0);
     let drop_x = ((ex + ew) as f32 - drop_w).max(PAGE_PAD_X);
     let drop_y = (ey + eh + 8) as f32;
@@ -2310,9 +2414,9 @@ fn render_player_overlay(
 
         draw_button(ctx, state, 12.0, 7.0, 82.0, 30.0, "← Back", SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 6.0, &ctx.d2d.caption, HitAction::PlayerLeave);
         draw_button(ctx, state, 100.0, 7.0, 92.0, 30.0, "Episodes (E)", SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 6.0, &ctx.d2d.caption, HitAction::PlayerEpisodes);
-        draw_text_vcenter(ctx.d2d, &truncate_chars(&state.player_title, 56), &ctx.d2d.caption, rect_f(198.0, 7.0, (w - 582.0).max(120.0), 30.0), TEXT_PRIMARY);
+        draw_text_vcenter(ctx.d2d, &truncate_chars(&state.player_title, 48), &ctx.d2d.caption, rect_f(198.0, 7.0, (w - 720.0).max(100.0), 30.0), TEXT_PRIMARY);
 
-        let mut rx = w - 12.0;
+        let mut rx = w - WIN_CONTROLS_W - 18.0;
         rx -= 36.0;
         draw_button(ctx, state, rx, 7.0, 34.0, 30.0, "⛶", SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 6.0, &ctx.d2d.body, HitAction::PlayerToggleFullscreen);
         rx -= 104.0;
@@ -2339,22 +2443,27 @@ fn render_player_overlay(
             draw_button(ctx, state, rx, 7.0, bw, 30.0, &lbl, GREEN, rgba(0x5e, 0xe8, 0x82, 1.0), BG, None, 6.0, &ctx.d2d.caption, HitAction::PlayerPlayUpNext);
             draw_button(ctx, state, rx + bw + 4.0, 7.0, 24.0, 30.0, "×", SURFACE_ALT, ACCENT, TEXT_MUTED, None, 6.0, &ctx.d2d.caption, HitAction::PlayerDismissUpNext);
         }
+
+        // Integrated Windows minimize / maximize-restore / close controls
+        render_window_controls(ctx, state, w, PLAYER_BAR_H);
     }
 
     if ov.drawer_open {
+        let drawer_top = if state.is_fullscreen { 0.0 } else { PLAYER_BAR_H };
+        let drawer_h = (h - drawer_top).max(1.0);
         let dw = 360.0_f32.min(w * 0.42);
         let dx = w - dw;
-        fill_rect(ctx.d2d, rect_f(dx, 0.0, dw, h), rgba(0x11, 0x11, 0x16, 0.97));
-        fill_rect(ctx.d2d, rect_f(dx, 0.0, 1.0, h), BORDER);
+        fill_rect(ctx.d2d, rect_f(dx, drawer_top, dw, drawer_h), rgba(0x11, 0x11, 0x16, 0.97));
+        fill_rect(ctx.d2d, rect_f(dx, drawer_top, 1.0, drawer_h), BORDER);
         let header = if ov.series_title.trim().is_empty() {
             "Episodes".to_string()
         } else {
             truncate_chars(ov.series_title.trim(), 26)
         };
-        draw_text_vcenter(ctx.d2d, &header, &ctx.d2d.subheading, rect_f(dx + 16.0, 12.0, dw - 90.0, 30.0), TEXT_PRIMARY);
-        draw_button(ctx, state, dx + dw - 82.0, 10.0, 66.0, 30.0, if ov.auto_next { "Auto: On" } else { "Auto: Off" }, SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 5.0, &ctx.d2d.caption, HitAction::PlayerToggleAutoNext);
+        draw_text_vcenter(ctx.d2d, &header, &ctx.d2d.subheading, rect_f(dx + 16.0, drawer_top + 12.0, dw - 90.0, 30.0), TEXT_PRIMARY);
+        draw_button(ctx, state, dx + dw - 82.0, drawer_top + 10.0, 66.0, 30.0, if ov.auto_next { "Auto: On" } else { "Auto: Off" }, SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 5.0, &ctx.d2d.caption, HitAction::PlayerToggleAutoNext);
 
-        let mut content_y = 54.0;
+        let mut content_y = drawer_top + 54.0;
         if !ov.seasons.is_empty() {
             let chip_h = 26.0;
             let gap = 6.0;

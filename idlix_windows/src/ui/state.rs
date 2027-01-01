@@ -20,6 +20,8 @@ use super::theme::D2DResources;
 
 pub const TOP_BAR_H: f32 = 60.0;
 pub const PLAYER_BAR_H: f32 = 44.0;
+pub const WIN_BTN_W: f32 = 44.0;
+pub const WIN_CONTROLS_W: f32 = WIN_BTN_W * 3.0;
 pub const PAGE_PAD_X: f32 = 32.0;
 pub const MAX_NAV_STACK: usize = 40;
 
@@ -293,6 +295,7 @@ pub struct AppState {
     pub player_title: String,
     pub player_meta: Option<Value>,
     pub is_fullscreen: bool,
+    pub window_maximized: bool,
 
     // Toast notification
     pub toast: Option<String>,
@@ -340,6 +343,7 @@ impl AppState {
             player_title: String::new(),
             player_meta: None,
             is_fullscreen: false,
+            window_maximized: false,
             toast: None,
             hit_targets: Vec::with_capacity(256),
             client_w: 1360.0,
@@ -454,6 +458,11 @@ pub enum HitAction {
     ShowShortcuts,
     ShowSettings,
     ScrollToTop,
+
+    // Custom integrated window controls
+    WindowMinimize,
+    WindowMaximize,
+    WindowClose,
 
     // Search dropdown
     DropdownResult(MediaItem),
