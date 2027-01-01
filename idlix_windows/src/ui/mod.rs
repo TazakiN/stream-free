@@ -47,6 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub mod dialogs;
 pub mod player;
+pub mod settings_dialog;
 pub mod state;
 pub mod theme;
 pub mod views;
