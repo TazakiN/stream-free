@@ -56,10 +56,13 @@ Deep links use `idlix://movie/<slug>`, `idlix://series/<slug>`, and `idlix://sea
 | Player | Left / Right | Seek −10 / +10 seconds |
 | Player | Up / Down | Volume +5 / −5 |
 | Player | M | Mute / unmute |
+| Player | E | Toggle the in-player Episodes drawer |
+| Player | N | Skip outro / jump to the next episode |
+| Player | A | Toggle Auto-Next episode |
 | Player | F or F11 | Toggle fullscreen |
 | Player | S | Skip intro |
 | Player | B | Bookmark scene |
-| Player | Esc / Backspace | Exit fullscreen, or leave player |
+| Player | Esc / Backspace | Close drawer, exit fullscreen, or leave player |
 
 ## Low-RAM design and measurements
 

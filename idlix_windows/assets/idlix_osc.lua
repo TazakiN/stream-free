@@ -13,6 +13,8 @@ local o = {
     mode = "title",          -- "title" or "clips" (Shorts)
     has_next = false,
     has_previous = false,
+    has_episodes = false,
+    auto_next = true,
     qualities = "",          -- "360,720,1080"
     quality = 0,
     persist = false,         -- development screenshots: keep the controls up
@@ -27,7 +29,7 @@ local o = {
     text_white = "White", text_yellow = "Yellow", text_cyan = "Cyan", text_green = "Green", text_pink = "Pink",
     caption_scale = 100, caption_color = "#000000", caption_opacity = 55,
     caption_position = 0, caption_latency = 0,
-    back = "Back", next = "Next episode", previous = "Previous clip", previous_episode = "Previous episode", like = "Like", share = "Share", comments = "Comments",
+    back = "Back", next = "Next episode", previous = "Previous clip", previous_episode = "Previous episode", episodes = "Episodes (E)", auto_next_label = "Auto-Next", on = "On", like = "Like", share = "Share", comments = "Comments",
     play = "Play", pause = "Pause", replay = "Back 10 s", forward = "Forward 10 s",
     cast = "Cast to TV",
     import_subtitle = "Import subtitle…",
@@ -55,6 +57,10 @@ local state = {
     controls = { phase = "shown", opacity = 1, at = 0 }, last_move = 0,
     pointer = { kind = "idle" }, panel = {},
     hits = {},
+    prompt_hits = {},
+    prompt = { mode = "none", title = "", subtitle = "", primary = "" },
+    drawer_open = false,
+    auto_next = o.auto_next,
     quality = tonumber(o.quality) or 0,
     flash = nil, flash_until = 0,
     follower = o.follower,
@@ -179,6 +185,7 @@ local ICONS = {
     audio = { fill = false, path = "m 9.75 3 l 9.75 21 8.25 21 8.25 3 m 9.75 3 l 9.65 3.38 9.38 3.65 9 3.75 8.62 3.65 8.35 3.38 8.25 3 8.35 2.62 8.62 2.35 9 2.25 9.38 2.35 9.65 2.62 m 9.75 21 l 9.65 21.38 9.38 21.65 9 21.75 8.62 21.65 8.35 21.38 8.25 21 8.35 20.62 8.62 20.35 9 20.25 9.38 20.35 9.65 20.62 m 6.75 7 l 6.75 17 5.25 17 5.25 7 m 6.75 7 l 6.65 7.38 6.38 7.65 6 7.75 5.62 7.65 5.35 7.38 5.25 7 5.35 6.62 5.62 6.35 6 6.25 6.38 6.35 6.65 6.62 m 6.75 17 l 6.65 17.38 6.38 17.65 6 17.75 5.62 17.65 5.35 17.38 5.25 17 5.35 16.62 5.62 16.35 6 16.25 6.38 16.35 6.65 16.62 m 12.75 6 l 12.75 18 11.25 18 11.25 6 m 12.75 6 l 12.65 6.38 12.38 6.65 12 6.75 11.62 6.65 11.35 6.38 11.25 6 11.35 5.62 11.62 5.35 12 5.25 12.38 5.35 12.65 5.62 m 12.75 18 l 12.65 18.38 12.38 18.65 12 18.75 11.62 18.65 11.35 18.38 11.25 18 11.35 17.62 11.62 17.35 12 17.25 12.38 17.35 12.65 17.62 m 15.75 9 l 15.75 15 14.25 15 14.25 9 m 15.75 9 l 15.65 9.38 15.38 9.65 15 9.75 14.62 9.65 14.35 9.38 14.25 9 14.35 8.62 14.62 8.35 15 8.25 15.38 8.35 15.65 8.62 m 15.75 15 l 15.65 15.38 15.38 15.65 15 15.75 14.62 15.65 14.35 15.38 14.25 15 14.35 14.62 14.62 14.35 15 14.25 15.38 14.35 15.65 14.62 m 18.75 7 l 18.75 17 17.25 17 17.25 7 m 18.75 7 l 18.65 7.38 18.38 7.65 18 7.75 17.62 7.65 17.35 7.38 17.25 7 17.35 6.62 17.62 6.35 18 6.25 18.38 6.35 18.65 6.62 m 18.75 17 l 18.65 17.38 18.38 17.65 18 17.75 17.62 17.65 17.35 17.38 17.25 17 17.35 16.62 17.62 16.35 18 16.25 18.38 16.35 18.65 16.62 m 21.75 11 l 21.75 13 20.25 13 20.25 11 m 21.75 11 l 21.65 11.38 21.38 11.65 21 11.75 20.62 11.65 20.35 11.38 20.25 11 20.35 10.62 20.62 10.35 21 10.25 21.38 10.35 21.65 10.62 m 21.75 13 l 21.65 13.38 21.38 13.65 21 13.75 20.62 13.65 20.35 13.38 20.25 13 20.35 12.62 20.62 12.35 21 12.25 21.38 12.35 21.65 12.62 m 3.75 11 l 3.75 13 2.25 13 2.25 11 m 3.75 11 l 3.65 11.38 3.38 11.65 3 11.75 2.62 11.65 2.35 11.38 2.25 11 2.35 10.62 2.62 10.35 3 10.25 3.38 10.35 3.65 10.62 m 3.75 13 l 3.65 13.38 3.38 13.65 3 13.75 2.62 13.65 2.35 13.38 2.25 13 2.35 12.62 2.62 12.35 3 12.25 3.38 12.35 3.65 12.62" },
     style = { fill = false, path = "m 13.29 19.25 l 10.4 11 11.81 10.5 14.71 18.75 m 10.4 11 l 9.93 9.65 11.34 9.15 11.81 10.5 m 9.93 9.66 l 9.5 8.49 10.91 7.98 11.34 9.14 m 9.51 8.51 l 9.12 7.52 10.52 6.97 10.91 7.96 m 9.14 7.55 l 8.77 6.74 10.14 6.13 10.51 6.94 m 8.8 6.8 l 8.45 6.17 9.76 5.44 10.11 6.07 m 8.52 6.27 l 8.17 5.82 9.35 4.9 9.7 5.35 m 8.31 5.96 l 7.95 5.69 8.84 4.49 9.2 4.76 m 8.22 5.82 l 7.83 5.73 8.17 4.27 8.56 4.36 m 8.17 5.73 l 7.78 5.82 7.44 4.36 7.83 4.27 m 8.05 5.69 l 7.69 5.96 6.8 4.76 7.16 4.49 m 7.83 5.82 l 7.48 6.27 6.3 5.35 6.65 4.9 m 7.55 6.17 l 7.2 6.8 5.89 6.07 6.24 5.44 m 7.23 6.74 l 6.86 7.55 5.49 6.94 5.86 6.13 m 6.88 7.52 l 6.49 8.51 5.09 7.96 5.48 6.97 m 6.5 8.49 l 6.07 9.66 4.66 9.14 5.09 7.98 m 6.07 9.65 l 5.6 11 4.19 10.5 4.66 9.15 m 5.6 11 l 2.71 19.25 1.29 18.75 4.19 10.5 m 14.75 19 l 14.65 19.38 14.38 19.65 14 19.75 13.62 19.65 13.35 19.38 13.25 19 13.35 18.62 13.62 18.35 14 18.25 14.38 18.35 14.65 18.62 m 2.75 19 l 2.65 19.38 2.38 19.65 2 19.75 1.63 19.65 1.35 19.38 1.25 19 1.35 18.62 1.62 18.35 2 18.25 2.38 18.35 2.65 18.62 m 9.51 5.36 l 9.41 5.73 9.13 6.01 8.76 6.11 8.38 6.01 8.11 5.73 8.01 5.36 8.11 4.98 8.38 4.71 8.76 4.61 9.13 4.71 9.41 4.98 m 9.14 5.09 l 9.04 5.46 8.77 5.74 8.39 5.84 8.02 5.74 7.74 5.46 7.64 5.09 7.74 4.71 8.02 4.44 8.39 4.34 8.77 4.44 9.04 4.71 m 8.75 5 l 8.65 5.38 8.38 5.65 8 5.75 7.62 5.65 7.35 5.38 7.25 5 7.35 4.62 7.62 4.35 8 4.25 8.38 4.35 8.65 4.62 m 8.36 5.09 l 8.26 5.46 7.98 5.74 7.61 5.84 7.23 5.74 6.96 5.46 6.86 5.09 6.96 4.71 7.23 4.44 7.61 4.34 7.98 4.44 8.26 4.71 m 7.99 5.36 l 7.89 5.73 7.62 6.01 7.24 6.11 6.87 6.01 6.59 5.73 6.49 5.36 6.59 4.98 6.87 4.71 7.24 4.61 7.62 4.71 7.89 4.98 m 4.5 11.25 l 11.5 11.25 11.5 12.75 4.5 12.75 m 5.25 12 l 5.15 12.38 4.88 12.65 4.5 12.75 4.12 12.65 3.85 12.38 3.75 12 3.85 11.62 4.12 11.35 4.5 11.25 4.88 11.35 5.15 11.62 m 12.25 12 l 12.15 12.38 11.88 12.65 11.5 12.75 11.12 12.65 10.85 12.38 10.75 12 10.85 11.62 11.12 11.35 11.5 11.25 11.88 11.35 12.15 11.62 m 22.72 13.94 l 22.72 18.44 21.22 18.44 21.22 13.94 m 22.72 13.94 l 22.62 14.31 22.34 14.59 21.97 14.69 21.59 14.59 21.32 14.31 21.22 13.94 21.32 13.56 21.59 13.29 21.97 13.19 22.34 13.29 22.62 13.56 m 22.72 18.44 l 22.62 18.81 22.34 19.09 21.97 19.19 21.59 19.09 21.32 18.81 21.22 18.44 21.32 18.06 21.59 17.79 21.97 17.69 22.34 17.79 22.62 18.06 m 21.22 13.9 l 21.24 13.6 22.73 13.68 22.72 13.98 m 21.24 13.61 l 21.25 13.33 22.74 13.39 22.73 13.67 m 21.25 13.34 l 21.25 13.08 22.75 13.11 22.75 13.37 m 21.25 13.1 l 21.25 12.85 22.75 12.84 22.75 13.09 m 21.25 12.87 l 21.24 12.63 22.74 12.58 22.75 12.82 m 21.24 12.66 l 21.23 12.44 22.72 12.33 22.74 12.55 m 21.23 12.47 l 21.21 12.26 22.7 12.09 22.72 12.3 m 21.21 12.3 l 21.18 12.1 22.66 11.86 22.69 12.05 m 21.2 12.2 l 21.07 11.77 22.5 11.33 22.64 11.75 m 21.13 11.92 l 20.92 11.53 22.22 10.79 22.44 11.18 m 21 11.65 l 20.71 11.32 21.85 10.34 22.14 10.68 m 20.8 11.41 l 20.45 11.12 21.41 9.96 21.76 10.25 m 20.54 11.18 l 20.15 10.94 20.93 9.66 21.32 9.9 m 20.24 10.99 l 19.81 10.8 20.41 9.43 20.84 9.61 m 19.89 10.83 l 19.45 10.7 19.88 9.26 20.33 9.4 m 19.53 10.72 l 19.07 10.63 19.34 9.16 19.8 9.24 m 19.15 10.64 l 18.72 10.61 18.83 9.12 19.26 9.15 m 18.81 10.61 l 18.4 10.63 18.34 9.13 18.75 9.12 m 18.51 10.62 l 18.12 10.69 17.84 9.22 18.23 9.15 m 18.23 10.66 l 17.85 10.8 17.34 9.39 17.72 9.25 m 17.97 10.75 l 17.6 10.96 16.86 9.65 17.23 9.44 m 17.7 10.89 l 17.33 11.18 16.4 10.01 16.76 9.72 m 17.41 11.11 l 17.05 11.49 15.97 10.45 16.32 10.08 m 17.11 11.42 l 16.75 11.89 15.56 10.98 15.91 10.51 m 22.72 13.94 l 22.62 14.31 22.34 14.59 21.97 14.69 21.59 14.59 21.32 14.31 21.22 13.94 21.32 13.56 21.59 13.29 21.97 13.19 22.34 13.29 22.62 13.56 m 16.9 11.44 l 16.8 11.81 16.53 12.09 16.15 12.19 15.78 12.09 15.5 11.81 15.4 11.44 15.5 11.06 15.78 10.79 16.15 10.69 16.53 10.79 16.8 11.06 m 22.54 11.55 l 22.44 11.92 22.16 12.2 21.79 12.3 21.41 12.2 21.14 11.92 21.04 11.55 21.14 11.17 21.41 10.9 21.79 10.8 22.16 10.9 22.44 11.17 m 21.97 14.69 l 19.13 14.69 19.13 13.19 21.97 13.19 m 19.13 14.69 l 18.97 14.69 18.96 13.19 19.12 13.19 m 18.98 14.69 l 18.82 14.69 18.78 13.19 18.94 13.19 m 18.83 14.69 l 18.67 14.7 18.6 13.2 18.76 13.2 m 18.69 14.7 l 18.53 14.71 18.41 13.22 18.58 13.2 m 18.55 14.71 l 18.39 14.73 18.23 13.24 18.39 13.22 m 18.42 14.72 l 18.26 14.75 18.04 13.26 18.2 13.24 m 18.29 14.74 l 18.13 14.77 17.84 13.3 18 13.27 m 18.17 14.77 l 18.01 14.81 17.65 13.35 17.8 13.31 m 18.15 14.76 l 17.31 15.15 16.67 13.79 17.51 13.4 m 17.53 14.99 l 16.94 15.59 15.87 14.54 16.46 13.94 m 17.09 15.37 l 16.76 16.1 15.4 15.47 15.73 14.75 m 16.82 15.86 l 16.74 16.64 15.25 16.48 15.33 15.7 m 16.73 16.41 l 16.88 17.18 15.41 17.48 15.26 16.71 m 16.8 16.96 l 17.19 17.64 15.89 18.39 15.5 17.7 m 17.03 17.44 l 17.65 17.97 16.68 19.11 16.06 18.59 m 17.42 17.83 l 18.27 18.14 17.77 19.55 16.92 19.25 m 18.14 18.1 l 18.25 18.12 18.01 19.6 17.91 19.59 m 18.23 18.12 l 18.34 18.13 18.14 19.62 18.03 19.61 m 18.32 18.13 l 18.43 18.14 18.27 19.63 18.16 19.62 m 18.41 18.14 l 18.52 18.15 18.4 19.64 18.29 19.64 m 18.5 18.15 l 18.61 18.15 18.53 19.65 18.42 19.65 m 18.59 18.15 l 18.69 18.16 18.65 19.66 18.55 19.65 m 18.67 18.16 l 18.78 18.16 18.78 19.66 18.68 19.66 m 18.76 18.16 l 18.87 18.15 18.92 19.65 18.81 19.66 m 18.82 18.16 l 19.07 18.13 19.22 19.62 18.97 19.65 m 18.99 18.14 l 19.24 18.09 19.54 19.56 19.29 19.61 m 19.17 18.11 l 19.41 18.04 19.85 19.47 19.61 19.54 m 19.35 18.06 l 19.59 17.96 20.14 19.36 19.91 19.45 m 19.53 17.99 l 19.76 17.88 20.42 19.22 20.2 19.33 m 19.72 17.9 l 19.94 17.77 20.69 19.07 20.47 19.2 m 19.9 17.8 l 20.11 17.65 20.94 18.91 20.73 19.05 m 20.08 17.68 l 20.29 17.53 21.18 18.73 20.97 18.89 m 20.26 17.55 l 20.49 17.36 21.44 18.52 21.21 18.71 m 20.45 17.39 l 20.68 17.18 21.7 18.27 21.48 18.48 m 20.63 17.23 l 20.84 16.99 21.96 17.99 21.75 18.23 m 20.79 17.05 l 20.98 16.8 22.19 17.68 22.01 17.93 m 20.93 16.87 l 21.09 16.59 22.4 17.32 22.24 17.6 m 21.04 16.68 l 21.17 16.37 22.56 16.92 22.44 17.23 m 21.13 16.48 l 21.21 16.14 22.67 16.48 22.6 16.81 m 21.19 16.25 l 21.22 15.88 22.72 15.99 22.69 16.36 m 21.22 15.94 l 21.22 13.94 22.72 13.94 22.72 15.94 m 17.74 14.47 l 17.64 14.84 17.37 15.12 16.99 15.22 16.62 15.12 16.34 14.84 16.24 14.47 16.34 14.09 16.62 13.82 16.99 13.72 17.37 13.82 17.64 14.09 m 17.16 15.06 l 17.06 15.44 16.78 15.71 16.41 15.81 16.03 15.71 15.76 15.44 15.66 15.06 15.76 14.69 16.03 14.41 16.41 14.31 16.78 14.41 17.06 14.69 m 16.83 15.78 l 16.73 16.16 16.45 16.43 16.08 16.53 15.7 16.43 15.43 16.16 15.33 15.78 15.43 15.41 15.7 15.13 16.08 15.03 16.45 15.13 16.73 15.41 m 16.74 16.56 l 16.64 16.94 16.37 17.21 15.99 17.31 15.62 17.21 15.34 16.94 15.24 16.56 15.34 16.19 15.62 15.91 15.99 15.81 16.37 15.91 16.64 16.19 m 16.9 17.33 l 16.8 17.7 16.52 17.98 16.15 18.08 15.77 17.98 15.5 17.7 15.4 17.33 15.5 16.95 15.77 16.68 16.15 16.58 16.52 16.68 16.8 16.95 m 17.29 18.01 l 17.19 18.39 16.92 18.66 16.54 18.76 16.17 18.66 15.89 18.39 15.79 18.01 15.89 17.64 16.17 17.36 16.54 17.26 16.92 17.36 17.19 17.64 m 17.92 18.54 l 17.82 18.92 17.54 19.19 17.17 19.29 16.79 19.19 16.52 18.92 16.42 18.54 16.52 18.17 16.79 17.89 17.17 17.79 17.54 17.89 17.82 18.17 m 22.72 13.94 l 22.62 14.31 22.34 14.59 21.97 14.69 21.59 14.59 21.32 14.31 21.22 13.94 21.32 13.56 21.59 13.29 21.97 13.19 22.34 13.29 22.62 13.56 m 22.72 13.94 l 22.62 14.31 22.34 14.59 21.97 14.69 21.59 14.59 21.32 14.31 21.22 13.94 21.32 13.56 21.59 13.29 21.97 13.19 22.34 13.29 22.62 13.56" },
     import = { fill = false, path = "m 19.25 15.01 l 19.25 10.66 20.75 10.66 20.75 15.01 m 19.25 10.66 l 19.25 10.37 20.75 10.37 20.75 10.66 m 19.25 10.38 l 19.25 10.12 20.75 10.11 20.75 10.37 m 19.25 10.14 l 19.24 9.91 20.74 9.87 20.75 10.1 m 19.24 9.94 l 19.23 9.74 20.73 9.65 20.74 9.85 m 19.23 9.77 l 19.22 9.59 20.71 9.44 20.73 9.62 m 19.22 9.64 l 19.2 9.48 20.68 9.23 20.7 9.39 m 19.21 9.54 l 19.17 9.39 20.62 9.02 20.66 9.17 m 19.19 9.46 l 19.14 9.32 20.55 8.81 20.6 8.95 m 19.17 9.39 l 19.11 9.25 20.46 8.61 20.53 8.75 m 19.14 9.31 l 19.06 9.18 20.35 8.42 20.43 8.55 m 19.09 9.23 l 19 9.1 20.22 8.23 20.32 8.36 m 19.03 9.14 l 18.92 9 20.08 8.05 20.19 8.19 m 18.94 9.03 l 18.81 8.88 19.92 7.88 20.06 8.03 m 18.82 8.9 l 18.67 8.73 19.75 7.7 19.91 7.86 m 18.68 8.74 l 18.5 8.56 19.57 7.51 19.74 7.69 m 18.5 8.56 l 18.3 8.36 19.36 7.3 19.56 7.51 m 18.3 8.36 l 13.56 3.62 14.62 2.56 19.36 7.3 m 13.56 3.62 l 13.39 3.45 14.45 2.39 14.62 2.56 m 13.39 3.45 l 13.23 3.3 14.29 2.23 14.44 2.38 m 13.24 3.3 l 13.1 3.17 14.14 2.09 14.28 2.22 m 13.12 3.18 l 12.99 3.07 14 1.96 14.12 2.07 m 13.01 3.09 l 12.89 2.99 13.86 1.84 13.97 1.94 m 12.92 3.01 l 12.81 2.93 13.71 1.73 13.82 1.81 m 12.85 2.96 l 12.74 2.89 13.55 1.63 13.67 1.7 m 12.8 2.92 l 12.68 2.86 13.39 1.53 13.5 1.59 m 12.72 2.87 l 12.69 2.86 13.33 1.51 13.35 1.52 m 12.7 2.87 l 12.68 2.86 13.3 1.49 13.32 1.5 m 12.68 2.86 l 12.66 2.85 13.26 1.48 13.29 1.49 m 12.67 2.85 l 12.65 2.84 13.23 1.46 13.25 1.47 m 12.65 2.85 l 12.63 2.84 13.19 1.45 13.22 1.46 m 12.64 2.84 l 12.61 2.83 13.16 1.43 13.19 1.44 m 12.62 2.83 l 12.6 2.83 13.13 1.42 13.15 1.43 m 12.61 2.83 l 12.58 2.82 13.09 1.41 13.12 1.42 m 12.62 2.83 l 12.49 2.79 12.93 1.36 13.06 1.4 m 12.55 2.81 l 12.42 2.78 12.74 1.32 12.87 1.34 m 12.48 2.79 l 12.34 2.77 12.55 1.29 12.69 1.31 m 12.38 2.77 l 12.22 2.76 12.36 1.27 12.51 1.28 m 12.25 2.76 l 12.08 2.76 12.15 1.26 12.33 1.27 m 12.1 2.76 l 11.91 2.75 11.94 1.25 12.13 1.26 m 11.92 2.75 l 11.7 2.75 11.71 1.25 11.93 1.25 m 11.7 2.75 l 11.46 2.75 11.46 1.25 11.71 1.25 m 11.46 2.75 l 10.31 2.75 10.31 1.25 11.45 1.25 m 10.32 2.75 l 9.32 2.76 9.3 1.26 10.3 1.25 m 9.34 2.76 l 8.46 2.8 8.4 1.3 9.28 1.26 m 8.49 2.79 l 7.73 2.86 7.61 1.36 8.37 1.3 m 7.79 2.85 l 7.12 2.96 6.89 1.48 7.55 1.37 m 7.2 2.94 l 6.63 3.1 6.23 1.65 6.81 1.49 m 6.73 3.06 l 6.23 3.28 5.63 1.91 6.13 1.69 m 6.34 3.22 l 5.91 3.51 5.07 2.26 5.51 1.97 m 5.97 3.46 l 5.89 3.53 4.93 2.38 5.01 2.31 m 5.9 3.52 l 5.82 3.59 4.83 2.46 4.91 2.39 m 5.84 3.58 l 5.76 3.65 4.74 2.55 4.82 2.47 m 5.77 3.63 l 5.69 3.71 4.65 2.63 4.72 2.56 m 5.71 3.7 l 5.63 3.77 4.56 2.73 4.63 2.65 m 5.65 3.76 l 5.58 3.84 4.47 2.82 4.55 2.74 m 5.59 3.82 l 5.52 3.9 4.39 2.91 4.46 2.83 m 5.53 3.89 l 5.46 3.97 4.31 3.01 4.38 2.93 m 5.51 3.91 l 5.22 4.34 3.97 3.51 4.26 3.07 m 5.28 4.23 l 5.06 4.73 3.69 4.13 3.91 3.63 m 5.1 4.63 l 4.94 5.2 3.49 4.81 3.65 4.23 m 4.96 5.12 l 4.85 5.79 3.37 5.55 3.48 4.89 m 4.86 5.73 l 4.79 6.5 3.3 6.37 3.36 5.61 m 4.8 6.46 l 4.76 7.34 3.26 7.28 3.3 6.41 m 4.76 7.32 l 4.75 8.32 3.25 8.31 3.26 7.3 m 4.75 8.32 l 4.75 9.46 3.25 9.46 3.25 8.31 m 4.75 9.46 l 4.75 14.01 3.25 14.01 3.25 9.46 m 4.75 14 l 4.75 15.33 3.25 15.34 3.25 14.01 m 4.75 15.32 l 4.77 16.49 3.27 16.51 3.25 15.34 m 4.77 16.47 l 4.81 17.48 3.31 17.55 3.27 16.53 m 4.81 17.44 l 4.89 18.32 3.4 18.47 3.32 17.59 m 4.88 18.26 l 5.02 19.02 3.55 19.29 3.41 18.53 m 5 18.93 l 5.21 19.58 3.78 20.03 3.57 19.38 m 5.16 19.46 l 5.45 20.01 4.12 20.71 3.83 20.15 m 5.37 19.89 l 5.75 20.36 4.59 21.31 4.2 20.83 m 5.66 20.26 l 6.03 20.58 5.06 21.73 4.69 21.41 m 5.93 20.51 l 6.36 20.77 5.59 22.06 5.16 21.8 m 6.26 20.72 l 6.74 20.92 6.18 22.3 5.69 22.11 m 6.66 20.89 l 7.21 21.03 6.81 22.48 6.26 22.33 m 7.14 21.02 l 7.76 21.13 7.5 22.6 6.88 22.5 m 7.71 21.12 l 8.41 21.19 8.26 22.68 7.56 22.61 m 8.37 21.19 l 9.16 21.23 9.08 22.73 8.29 22.68 m 9.14 21.23 l 10.02 21.25 9.98 22.75 9.1 22.73 m 20.75 15.01 l 20.65 15.38 20.38 15.66 20 15.76 19.62 15.66 19.35 15.38 19.25 15.01 19.35 14.63 19.62 14.36 20 14.26 20.38 14.36 20.65 14.63 m 10.75 22 l 10.65 22.38 10.38 22.65 10 22.75 9.62 22.65 9.35 22.38 9.25 22 9.35 21.62 9.62 21.35 10 21.25 10.38 21.35 10.65 21.62 m 13.75 2.5 l 13.75 3 12.25 3 12.25 2.5 m 13.75 3 l 13.75 4 12.25 4 12.25 3 m 13.75 3.99 l 13.76 4.86 12.26 4.88 12.25 4.01 m 13.76 4.84 l 13.8 5.6 12.3 5.67 12.26 4.9 m 13.79 5.56 l 13.86 6.22 12.36 6.37 12.3 5.71 m 13.85 6.16 l 13.95 6.73 12.48 7 12.37 6.43 m 13.93 6.63 l 14.08 7.12 12.66 7.58 12.5 7.09 m 14.04 7 l 14.25 7.42 12.92 8.11 12.71 7.7 m 14.17 7.29 l 14.46 7.65 13.3 8.6 13.01 8.24 m 14.35 7.54 l 14.71 7.83 13.76 9 13.41 8.71 m 14.58 7.75 l 15 7.97 14.3 9.3 13.89 9.08 m 14.88 7.92 l 15.37 8.07 14.91 9.5 14.42 9.35 m 15.28 8.05 l 15.84 8.16 15.57 9.63 15 9.53 m 15.78 8.15 l 16.44 8.21 16.3 9.7 15.64 9.64 m 16.4 8.21 l 17.16 8.24 17.1 9.74 16.34 9.71 m 17.14 8.24 l 18.01 8.25 17.99 9.75 17.12 9.74 m 18.01 8.25 l 19 8.25 19 9.75 18 9.75 m 19 8.25 l 19.5 8.25 19.5 9.75 19 9.75 m 13.75 2.5 l 13.65 2.88 13.38 3.15 13 3.25 12.62 3.15 12.35 2.88 12.25 2.5 12.35 2.13 12.62 1.85 13 1.75 13.38 1.85 13.65 2.13 m 20.25 9 l 20.15 9.38 19.88 9.65 19.5 9.75 19.12 9.65 18.85 9.38 18.75 9 18.85 8.63 19.12 8.35 19.5 8.25 19.88 8.35 20.15 8.63 m 14.51 22.57 l 14.2 22.3 15.19 21.17 15.49 21.43 m 14.23 22.32 l 13.81 21.99 14.74 20.81 15.16 21.15 m 13.81 21.99 l 13.32 21.6 14.25 20.42 14.74 20.81 m 13.31 21.59 l 12.8 21.17 13.75 20.01 14.26 20.43 m 12.77 21.15 l 12.29 20.72 13.29 19.6 13.77 20.03 m 12.25 20.68 l 11.84 20.26 12.92 19.22 13.33 19.64 m 11.77 20.17 l 11.49 19.78 12.72 18.91 13 19.31 m 11.39 19.56 l 11.28 19.22 12.72 18.78 12.82 19.13 m 11.28 18.78 l 11.39 18.44 12.82 18.87 12.72 19.22 m 11.49 18.22 l 11.77 17.83 13 18.69 12.72 19.09 m 11.84 17.74 l 12.25 17.32 13.33 18.36 12.92 18.78 m 12.29 17.28 l 12.77 16.85 13.77 17.97 13.29 18.4 m 12.8 16.83 l 13.31 16.41 14.26 17.57 13.75 17.99 m 13.32 16.4 l 13.81 16.01 14.74 17.19 14.25 17.58 m 13.81 16.01 l 14.23 15.68 15.16 16.85 14.74 17.19 m 14.2 15.7 l 14.51 15.43 15.49 16.57 15.19 16.83 m 15.75 22 l 15.65 22.38 15.38 22.65 15 22.75 14.62 22.65 14.35 22.38 14.25 22 14.35 21.62 14.62 21.35 15 21.25 15.38 21.35 15.65 21.62 m 15.75 16 l 15.65 16.38 15.38 16.65 15 16.75 14.62 16.65 14.35 16.38 14.25 16 14.35 15.62 14.62 15.35 15 15.25 15.38 15.35 15.65 15.62 m 12.85 19.35 l 12.75 19.72 12.48 20 12.1 20.1 11.73 20 11.45 19.72 11.35 19.35 11.45 18.97 11.73 18.7 12.1 18.6 12.48 18.7 12.75 18.97 m 12.75 19 l 12.65 19.38 12.38 19.65 12 19.75 11.62 19.65 11.35 19.38 11.25 19 11.35 18.62 11.62 18.35 12 18.25 12.38 18.35 12.65 18.62 m 12.85 18.65 l 12.75 19.03 12.48 19.3 12.1 19.4 11.73 19.3 11.45 19.03 11.35 18.65 11.45 18.28 11.73 18 12.1 17.9 12.48 18 12.75 18.28 m 13 18.25 l 20 18.25 20 19.75 13 19.75 m 13.75 19 l 13.65 19.38 13.38 19.65 13 19.75 12.62 19.65 12.35 19.38 12.25 19 12.35 18.62 12.62 18.35 13 18.25 13.38 18.35 13.65 18.62 m 20.75 19 l 20.65 19.38 20.38 19.65 20 19.75 19.62 19.65 19.35 19.38 19.25 19 19.35 18.62 19.62 18.35 20 18.25 20.38 18.35 20.65 18.62" },
+    episodes = { fill = true, path = "m 3.5 5.25 l 6.5 5.25 6.5 7.25 3.5 7.25 m 8.75 5.25 l 20.5 5.25 20.5 7.25 8.75 7.25 m 3.5 11 l 6.5 11 6.5 13 3.5 13 m 8.75 11 l 20.5 11 20.5 13 8.75 13 m 3.5 16.75 l 6.5 16.75 6.5 18.75 3.5 18.75 m 8.75 16.75 l 20.5 16.75 20.5 18.75 8.75 18.75" },
 }
 -- ICONS end
 
@@ -516,10 +523,25 @@ local function menu_items(name)
         end
         if state.compact then open("speed", o.speed, speed_label(prop("speed", 1)), "speed") end
         open("style", o.style, nil, "style")
+        if o.has_episodes then
+            items[#items + 1] = {
+                icon = "next",
+                label = o.auto_next_label,
+                value = state.auto_next and o.on or o.off,
+                active = state.auto_next,
+                keep = true,
+                run = function()
+                    state.auto_next = not state.auto_next
+                    mp.commandv("script-message", "idlix-autonext-toggle")
+                    render()
+                end,
+            }
+        end
         if o.cast_allowed then
             items[#items + 1] = { icon = "cast", label = o.cast, run = function() mp.commandv("script-message", "idlix-cast") end }
         end
         if state.compact then
+            if o.has_episodes then items[#items + 1] = { icon = "episodes", label = o.episodes, run = function() mp.commandv("script-message", "idlix-episodes") end } end
             if o.has_previous then items[#items + 1] = { icon = "previous", label = o.previous_episode, run = function() mp.commandv("script-message", "idlix-previous") end } end
             if o.has_next then items[#items + 1] = { icon = "next", label = o.next, run = function() mp.commandv("script-message", "idlix-next") end } end
             if o.pip_allowed then items[#items + 1] = { icon = "pip", label = o.pip, run = function() mp.commandv("script-message", "idlix-pip") end } end
@@ -760,6 +782,7 @@ local function render()
     local s = state.s
     state.compact = w < 780 * s
     state.hits = {}
+    state.prompt_hits = {}
     local parts = {}
     local now = mp.get_time()
     ga = 1
@@ -928,6 +951,13 @@ local function render()
                 if not state.compact then menu_button("speed", "speed", o.speed) end
                 menu_button("subtitles", "subtitles", o.subtitles)
                 if not state.compact then
+                    if o.has_episodes then
+                        local ep_x = rx
+                        right_button("episodes", function() mp.commandv("script-message", "idlix-episodes") end, o.episodes)
+                        if state.drawer_open then
+                            parts[#parts + 1] = rrect(ep_x + box * 0.25, cy + box * 0.36, box * 0.5, math.max(2, 2.5 * s), 1.5 * s, RED, 1)
+                        end
+                    end
                     if o.has_next then right_button("next", function() mp.commandv("script-message", "idlix-next") end, o.next) end
                     if o.has_previous then right_button("previous", function() mp.commandv("script-message", "idlix-previous") end, o.previous_episode) end
                 end
@@ -961,8 +991,105 @@ local function render()
         -- Fading out: still drawn, no longer clickable.
         if not controls_visible() then state.hits = {} end
     end
+
+    -- Always-visible interactive prompts over video (Skip Intro, Skip Outro, Up Next).
+    -- Drawn at full opacity even when OSC controls have faded out, never occluded by X11 wid.
+    ga = 1
+    local pm = state.prompt and state.prompt.mode or "none"
+    if not state.pip and not state.panel.page and pm ~= "none" then
+        local pad = math.floor(26 * s)
+        local lift = math.floor((state.controls.opacity > 0.05 and 104 or 34) * s)
+        local function prompt_hit(x, y, pw, ph, action)
+            state.prompt_hits[#state.prompt_hits + 1] = { x = x, y = y, w = pw, h = ph, action = action, prompt = true }
+        end
+
+        if pm == "intro" or pm == "outro" then
+            local lbl = state.prompt.primary ~= "" and state.prompt.primary
+                or (pm == "intro" and "Skip Intro" or "Skip Outro")
+            local pw = math.max(138 * s, (chars(lbl) * 9.2 + 44) * s)
+            local ph = 42 * s
+            local px = w - pad - pw
+            local py = h - lift - ph
+            local hot = hovering(px, py, pw, ph)
+            parts[#parts + 1] = fill(rrect_path(px, py + 4 * s, pw, ph, 7 * s), BLACK, 0.55, "\\blur" .. n(10 * s))
+            local bg_col = hot and WHITE or GLASS
+            local bg_a = hot and 0.96 or 0.86
+            local fg_col = hot and BLACK or WHITE
+            local bd_col = hot and WHITE or WHITE
+            local bd_a = hot and 1.0 or 0.55
+            parts[#parts + 1] = string.format(
+                "{\\an7\\pos(0,0)\\bord%s\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&\\p1}%s{\\p0}",
+                n(math.max(1.2, 1.4 * s)), bg_col, alpha(bg_a), bd_col, alpha(bd_a), rrect_path(px, py, pw, ph, 7 * s)
+            )
+            parts[#parts + 1] = text(px + pw / 2 - 7 * s, py + ph / 2, lbl, math.floor(14 * s), fg_col, 5, 700)
+            parts[#parts + 1] = icon(px + pw - 26 * s, py + ph / 2 - 8 * s, 16 * s, "chevron", fg_col, 0.95)
+            local msg_cmd = pm == "intro" and "idlix-skip-intro" or "idlix-skip-outro"
+            prompt_hit(px, py, pw, ph, function() mp.commandv("script-message", msg_cmd) end)
+
+        elseif pm == "upnext" then
+            local cw = math.min(w - pad * 2, math.max(310 * s, 344 * s))
+            local ch = 128 * s
+            local cx = w - pad - cw
+            local cy = h - lift - ch
+            -- Card glass surface with subtle crisp border
+            parts[#parts + 1] = fill(rrect_path(cx, cy + 8 * s, cw, ch, 10 * s), BLACK, 0.65, "\\blur" .. n(16 * s))
+            parts[#parts + 1] = string.format(
+                "{\\an7\\pos(0,0)\\bord%s\\shad0\\1c&H%s&\\1a&H%s&\\3c&HFFFFFF&\\3a&H%s&\\p1}%s{\\p0}",
+                n(math.max(1, 1.2 * s)), GLASS, alpha(0.94), alpha(0.20), rrect_path(cx, cy, cw, ch, 10 * s)
+            )
+            -- Swallow background clicks on the card so clicking card padding doesn't pause video
+            prompt_hit(cx, cy, cw, ch, function() end)
+
+            -- Top-left kicker ("UP NEXT") & top-right dismiss button ("x")
+            parts[#parts + 1] = rrect(cx + 16 * s, cy + 15 * s, 3 * s, 12 * s, 1.5 * s, RED, 1)
+            parts[#parts + 1] = text(cx + 25 * s, cy + 21 * s, "UP NEXT", math.floor(10.5 * s), TEXT_2, 4, 700)
+
+            local bx, by, bs = cx + cw - 34 * s, cy + 10 * s, 24 * s
+            local xhot = hovering(bx, by, bs, bs)
+            if xhot then parts[#parts + 1] = circle(bx + bs / 2, by + bs / 2, bs / 2, WHITE, 0.16) end
+            parts[#parts + 1] = icon(bx + 4 * s, by + 4 * s, 16 * s, "close", xhot and WHITE or TEXT_2, 0.95)
+            prompt_hit(bx, by, bs, bs, function() mp.commandv("script-message", "idlix-dismiss-upnext") end)
+
+            -- Episode title & countdown/status subtitle
+            local max_ch = math.max(18, math.floor((cw - 48 * s) / (8.4 * s)))
+            parts[#parts + 1] = text(cx + 16 * s, cy + 44 * s, fit(state.prompt.title, max_ch), math.floor(14.5 * s), WHITE, 4, 700)
+            parts[#parts + 1] = text(cx + 16 * s, cy + 65 * s, fit(state.prompt.subtitle, max_ch + 6), math.floor(12 * s), TEXT_2, 4, 400)
+
+            -- Action row: [ Play Next ]  [ Auto-Next: ON/OFF ]
+            local btn_y = cy + 82 * s
+            local btn_h = 34 * s
+
+            local p_lbl = state.prompt.primary ~= "" and state.prompt.primary or "Play Next"
+            local p_w = math.max(118 * s, (chars(p_lbl) * 8.2 + 44) * s)
+            local p_x = cx + 16 * s
+            local p_hot = hovering(p_x, btn_y, p_w, btn_h)
+            parts[#parts + 1] = rrect(p_x, btn_y, p_w, btn_h, 6 * s, WHITE, p_hot and 1.0 or 0.92)
+            parts[#parts + 1] = icon(p_x + 12 * s, btn_y + btn_h / 2 - 7 * s, 14 * s, "play", BLACK, 1)
+            parts[#parts + 1] = text(p_x + 31 * s, btn_y + btn_h / 2, p_lbl, math.floor(13 * s), BLACK, 4, 700)
+            prompt_hit(p_x, btn_y, p_w, btn_h, function() mp.commandv("script-message", "idlix-next") end)
+
+            local a_lbl = state.auto_next and "Auto-Next: ON" or "Auto-Next: OFF"
+            local a_x = p_x + p_w + 10 * s
+            local a_w = math.max(116 * s, cx + cw - 16 * s - a_x)
+            local a_hot = hovering(a_x, btn_y, a_w, btn_h)
+            local a_bg = state.auto_next and RED or WHITE
+            local a_bga = state.auto_next and (a_hot and 0.42 or 0.24) or (a_hot and 0.20 or 0.10)
+            local a_bd = state.auto_next and RED or WHITE
+            local a_bda = state.auto_next and 0.85 or 0.30
+            parts[#parts + 1] = string.format(
+                "{\\an7\\pos(0,0)\\bord%s\\shad0\\1c&H%s&\\1a&H%s&\\3c&H%s&\\3a&H%s&\\p1}%s{\\p0}",
+                n(math.max(1, 1.1 * s)), a_bg, alpha(a_bga), a_bd, alpha(a_bda), rrect_path(a_x, btn_y, a_w, btn_h, 6 * s)
+            )
+            parts[#parts + 1] = text(a_x + a_w / 2, btn_y + btn_h / 2, a_lbl, math.floor(12 * s), WHITE, 5, 700)
+            prompt_hit(a_x, btn_y, a_w, btn_h, function() mp.commandv("script-message", "idlix-autonext-toggle") end)
+        end
+    end
+
     state.control_hover = false
     for _, zone in ipairs(state.hits) do
+        if hovering(zone.x, zone.y, zone.w, zone.h) then state.control_hover = true; break end
+    end
+    for _, zone in ipairs(state.prompt_hits) do
         if hovering(zone.x, zone.y, zone.w, zone.h) then state.control_hover = true; break end
     end
     ga = 1
@@ -981,6 +1108,11 @@ end
 -- ---------- input ----------
 
 local function zone_at(x, y)
+    for i = #state.prompt_hits, 1, -1 do
+        local z = state.prompt_hits[i]
+        if x >= z.x and x < z.x + z.w and y >= z.y and y < z.y + z.h then return z end
+    end
+    if not controls_visible() then return nil end
     for i = #state.hits, 1, -1 do
         local z = state.hits[i]
         if x >= z.x and x < z.x + z.w and y >= z.y and y < z.y + z.h then return z end
@@ -1009,7 +1141,7 @@ mp.observe_property("mouse-pos", "native", function(_, pos)
     if not pos then return end
     local moved = pos.x ~= state.mouse_x or pos.y ~= state.mouse_y
     state.mouse_x, state.mouse_y, state.hover = pos.x, pos.y, pos.hover
-    state.control_hover = controls_visible() and zone_at(pos.x, pos.y) ~= nil
+    state.control_hover = zone_at(pos.x, pos.y) ~= nil
     if moved and pos.hover then show() end
     if state.pointer.kind == "seek" then seek_to_mouse(false) end
     if state.pointer.kind == "volume" then set_volume_from_mouse(state.pointer.zone) end
@@ -1023,8 +1155,9 @@ mp.add_forced_key_binding("MBTN_LEFT", "idlix-click", function(e)
         return
     end
     if e.event == "down" then
-        show()
-        local zone = controls_visible() and zone_at(state.mouse_x, state.mouse_y) or nil
+        local pre_zone = zone_at(state.mouse_x, state.mouse_y)
+        if not (pre_zone and pre_zone.prompt) then show() end
+        local zone = pre_zone or (controls_visible() and zone_at(state.mouse_x, state.mouse_y)) or nil
         state.pointer = { kind = "pressed" }
         if state.panel.page and not (zone and zone.menu) then
             choose_menu(nil)
@@ -1047,7 +1180,7 @@ mp.add_forced_key_binding("MBTN_LEFT", "idlix-click", function(e)
         if press == "seek" then
             seek_to_mouse(true)
         elseif press == "pressed" then
-            local zone = controls_visible() and zone_at(state.mouse_x, state.mouse_y) or nil
+            local zone = zone_at(state.mouse_x, state.mouse_y)
             if zone and zone.action == "timeline" then
                 if not blocked() then seek_to_mouse(true) end
             elseif zone and type(zone.action) == "function" then
@@ -1094,6 +1227,44 @@ end
 mp.add_forced_key_binding("SHARP", "idlix-audio", function()
     local track = cycle_audio()
     if track then mp.osd_message(o.audio .. " · " .. track_name(track), 1.5) end
+end)
+
+-- Forward app-level player shortcuts even when mpv's X11 child window holds focus.
+mp.add_forced_key_binding("e", "idlix-key-episodes", function()
+    mp.commandv("script-message", "idlix-episodes")
+end)
+mp.add_forced_key_binding("E", "idlix-key-episodes-up", function()
+    mp.commandv("script-message", "idlix-episodes")
+end)
+mp.add_forced_key_binding("s", "idlix-key-skip-intro", function()
+    mp.commandv("script-message", "idlix-skip-intro")
+end)
+mp.add_forced_key_binding("S", "idlix-key-skip-intro-up", function()
+    mp.commandv("script-message", "idlix-skip-intro")
+end)
+mp.add_forced_key_binding("n", "idlix-key-skip-outro", function()
+    mp.commandv("script-message", "idlix-skip-outro")
+end)
+mp.add_forced_key_binding("N", "idlix-key-skip-outro-up", function()
+    mp.commandv("script-message", "idlix-skip-outro")
+end)
+mp.add_forced_key_binding("a", "idlix-key-autonext", function()
+    mp.commandv("script-message", "idlix-autonext-toggle")
+end)
+mp.add_forced_key_binding("A", "idlix-key-autonext-up", function()
+    mp.commandv("script-message", "idlix-autonext-toggle")
+end)
+mp.add_forced_key_binding("b", "idlix-key-bookmark", function()
+    mp.commandv("script-message", "idlix-bookmark-scene")
+end)
+mp.add_forced_key_binding("B", "idlix-key-bookmark-up", function()
+    mp.commandv("script-message", "idlix-bookmark-scene")
+end)
+mp.add_forced_key_binding("f", "idlix-key-fullscreen", function()
+    mp.commandv("script-message", "idlix-fullscreen")
+end)
+mp.add_forced_key_binding("F", "idlix-key-fullscreen-up", function()
+    mp.commandv("script-message", "idlix-fullscreen")
 end)
 
 -- Keyboard use shows the controls briefly. Include mpv's volume-up aliases.
@@ -1178,9 +1349,35 @@ mp.register_script_message("idlix-osc-quality", function(height, qualities)
     render()
 end)
 
+-- The app updates episode navigation & drawer indicator dynamically (e.g. after lazy hydration).
+mp.register_script_message("idlix-osc-episodes", function(has_ep, has_prev, has_next, drawer_open)
+    if has_ep ~= nil and has_ep ~= "" then o.has_episodes = (has_ep == "yes") end
+    if has_prev ~= nil and has_prev ~= "" then o.has_previous = (has_prev == "yes") end
+    if has_next ~= nil and has_next ~= "" then o.has_next = (has_next == "yes") end
+    if drawer_open ~= nil and drawer_open ~= "" then state.drawer_open = (drawer_open == "yes") end
+    render()
+end)
+
+-- The app syncs the Auto-Next toggle state.
+mp.register_script_message("idlix-osc-autonext", function(enabled)
+    state.auto_next = (enabled == "yes")
+    render()
+end)
+
+-- The app drives floating video prompts (Skip Intro, Skip Outro, Up Next).
+mp.register_script_message("idlix-osc-prompt", function(mode, title, subtitle, primary)
+    state.prompt = {
+        mode = (mode and mode ~= "") and mode or "none",
+        title = title or "",
+        subtitle = subtitle or "",
+        primary = primary or "",
+    }
+    render()
+end)
+
 -- Redraw while something moves (controls up, loading ring, a flash); otherwise stay idle.
 mp.add_periodic_timer(0.1, function()
-    if controls_visible() or state.controls.opacity > 0 or prop("paused-for-cache", false) or (state.flash and mp.get_time() < state.flash_until + 0.1) then
+    if controls_visible() or state.controls.opacity > 0 or (state.prompt and state.prompt.mode ~= "none") or prop("paused-for-cache", false) or (state.flash and mp.get_time() < state.flash_until + 0.1) then
         render()
     end
 end)
