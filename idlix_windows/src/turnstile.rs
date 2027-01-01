@@ -68,8 +68,25 @@ pub fn mint_token(action: &str, cancel: Option<&AtomicBool>) -> Result<String, S
     mint_token_with_timeout(action, cancel, DEFAULT_TIMEOUT)
 }
 
+pub fn mint_token_with_site_key(
+    action: &str,
+    site_key: Option<&str>,
+    cancel: Option<&AtomicBool>,
+) -> Result<String, String> {
+    mint_token_with_timeout_and_site_key(action, site_key, cancel, DEFAULT_TIMEOUT)
+}
+
 pub fn mint_token_with_timeout(
     action: &str,
+    cancel: Option<&AtomicBool>,
+    timeout: Duration,
+) -> Result<String, String> {
+    mint_token_with_timeout_and_site_key(action, None, cancel, timeout)
+}
+
+pub fn mint_token_with_timeout_and_site_key(
+    action: &str,
+    site_key: Option<&str>,
     cancel: Option<&AtomicBool>,
     timeout: Duration,
 ) -> Result<String, String> {
@@ -79,8 +96,32 @@ pub fn mint_token_with_timeout(
             .to_string()
     })?;
     let action = if action.trim().is_empty() { "play" } else { action.trim() };
+    let site_key = site_key.map(str::trim).filter(|s| !s.is_empty());
     let helper_str = helper.to_string_lossy().into_owned();
-    run_process(&helper_str, &[action], cancel, timeout, "verification")
+    let mut args: Vec<&str> = vec![action];
+    if let Some(key) = site_key {
+        args.push(key);
+    }
+    run_process(&helper_str, &args, cancel, timeout, "verification")
+}
+
+fn spawn_reader(
+    pipe: Option<impl Read + Send + 'static>,
+    name: &str,
+) -> Option<thread::JoinHandle<String>> {
+    thread::Builder::new()
+        .name(name.into())
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let mut buf = String::new();
+            if let Some(mut pipe) = pipe {
+                let mut bytes = Vec::new();
+                let _ = pipe.read_to_end(&mut bytes);
+                buf = String::from_utf8_lossy(&bytes).into_owned();
+            }
+            buf
+        })
+        .ok()
 }
 
 fn run_process(
@@ -94,26 +135,14 @@ fn run_process(
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
     let mut child: Child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch {label} helper {program}: {e}"))?;
 
-    let stdout = child.stdout.take();
-    let reader = thread::Builder::new()
-        .name("turnstile-stdout".into())
-        .stack_size(64 * 1024)
-        .spawn(move || {
-            let mut buf = String::new();
-            if let Some(mut pipe) = stdout {
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                buf = String::from_utf8_lossy(&bytes).into_owned();
-            }
-            buf
-        })
-        .ok();
+    let reader = spawn_reader(child.stdout.take(), "turnstile-stdout");
+    let err_reader = spawn_reader(child.stderr.take(), "turnstile-stderr");
 
     let started = Instant::now();
     let status = loop {
@@ -121,6 +150,9 @@ fn run_process(
             if flag.load(Ordering::Relaxed) {
                 kill_and_reap(&mut child);
                 if let Some(r) = reader {
+                    let _ = r.join();
+                }
+                if let Some(r) = err_reader {
                     let _ = r.join();
                 }
                 return Err(format!("{label} cancelled"));
@@ -134,12 +166,18 @@ fn run_process(
                 if let Some(r) = reader {
                     let _ = r.join();
                 }
+                if let Some(r) = err_reader {
+                    let _ = r.join();
+                }
                 return Err(format!("{label} helper wait failed: {e}"));
             }
         }
         if started.elapsed() >= timeout {
             kill_and_reap(&mut child);
             if let Some(r) = reader {
+                let _ = r.join();
+            }
+            if let Some(r) = err_reader {
                 let _ = r.join();
             }
             return Err(format!(
@@ -150,18 +188,26 @@ fn run_process(
         thread::sleep(POLL_INTERVAL);
     };
 
-    let output = reader
+    let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    let diagnostics = err_reader
         .and_then(|r| r.join().ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     let token = output.trim().to_string();
     if !status.success() {
-        return Err(format!(
+        let base = format!(
             "{label} helper exited with {}",
             status
                 .code()
                 .map(|c| format!("code {c}"))
                 .unwrap_or_else(|| "an unknown status".into())
-        ));
+        );
+        return Err(if diagnostics.is_empty() {
+            base
+        } else {
+            format!("{base}: {diagnostics}")
+        });
     }
     if token.is_empty() {
         return Err(format!("{label} helper produced no token"));
@@ -177,6 +223,14 @@ fn kill_and_reap(child: &mut Child) {
 /// Convenience for callers that only have an `Arc<AtomicBool>`.
 pub fn mint_token_cancel(action: &str, cancel: Arc<AtomicBool>) -> Result<String, String> {
     mint_token(action, Some(cancel.as_ref()))
+}
+
+pub fn mint_token_cancel_with_site_key(
+    action: &str,
+    site_key: Option<&str>,
+    cancel: Arc<AtomicBool>,
+) -> Result<String, String> {
+    mint_token_with_site_key(action, site_key, Some(cancel.as_ref()))
 }
 
 /// Whether a path looks like the built helper (used by tests/diagnostics).

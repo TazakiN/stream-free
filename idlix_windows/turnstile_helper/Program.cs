@@ -10,14 +10,15 @@ internal static class Program
     {
         ApplicationConfiguration.Initialize();
         var action = args.Length > 0 && !string.IsNullOrWhiteSpace(args[0]) ? args[0] : "play";
-        Application.Run(new VerificationForm(action));
+        var siteKey = args.Length > 1 && !string.IsNullOrWhiteSpace(args[1]) ? args[1] : "";
+        Application.Run(new VerificationForm(action, siteKey));
     }
 }
 
 internal sealed class VerificationForm : Form
 {
     private const string Origin = "https://z4.idlixku.com";
-    private const string SiteKey = "0x4AAAAAAB4OxS-c9fV6wteq";
+    private const string DefaultSiteKey = "0x4AAAAAAB4OxS-c9fV6wteq";
     private const int GwlExStyle = -20;
     private const nint WsExTransparent = 0x20;
     private const nint WsExToolWindow = 0x80;
@@ -29,9 +30,11 @@ internal sealed class VerificationForm : Form
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpFrameChanged = 0x0020;
 
+    private readonly string action;
+    private readonly string siteKey;
     private readonly WebView2 webView = new() { Dock = DockStyle.Fill };
     private readonly System.Windows.Forms.Timer revealTimer = new() { Interval = 6_000 };
-    private readonly System.Windows.Forms.Timer timeout = new() { Interval = 40_000 };
+    private readonly System.Windows.Forms.Timer timeout = new() { Interval = 55_000 };
     private bool revealed;
     private bool finished;
 
@@ -63,11 +66,13 @@ internal sealed class VerificationForm : Form
         }
     }
 
-    public VerificationForm(string action)
+    public VerificationForm(string action, string siteKey)
     {
+        this.action = string.IsNullOrWhiteSpace(action) ? "play" : action.Trim();
+        this.siteKey = string.IsNullOrWhiteSpace(siteKey) ? DefaultSiteKey : siteKey.Trim();
         Text = "IDLIX — Verification";
         FormBorderStyle = FormBorderStyle.FixedDialog;
-        Size = new Size(400, 220);
+        Size = new Size(420, 260);
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -78,13 +83,17 @@ internal sealed class VerificationForm : Form
         Controls.Add(webView);
 
         revealTimer.Tick += (_, _) => Reveal();
-        timeout.Tick += (_, _) => Finish(false);
-        Shown += async (_, _) => await StartAsync(action);
+        timeout.Tick += (_, _) => Finish(false, reason: "timed out");
+        Shown += async (_, _) => await StartAsync();
         FormClosing += (_, _) =>
         {
             revealTimer.Stop();
             timeout.Stop();
-            if (!finished) Environment.ExitCode = 1;
+            if (!finished)
+            {
+                Environment.ExitCode = 1;
+                Console.Error.WriteLine("Turnstile verification failed: closed by user");
+            }
         };
     }
 
@@ -125,7 +134,7 @@ internal sealed class VerificationForm : Form
         Activate();
     }
 
-    private async Task StartAsync(string action)
+    private async Task StartAsync()
     {
         try
         {
@@ -139,7 +148,7 @@ internal sealed class VerificationForm : Form
                 Origin + "/__idlix_verify", CoreWebView2WebResourceContext.Document);
             webView.CoreWebView2.WebResourceRequested += (_, e) =>
             {
-                var html = BuildHtml(action);
+                var html = BuildHtml(action, siteKey);
                 var bytes = System.Text.Encoding.UTF8.GetBytes(html);
                 var stream = new MemoryStream(bytes);
                 e.Response = webView.CoreWebView2.Environment.CreateWebResourceResponse(
@@ -148,10 +157,29 @@ internal sealed class VerificationForm : Form
             webView.CoreWebView2.DocumentTitleChanged += (_, _) =>
             {
                 var title = webView.CoreWebView2.DocumentTitle;
-                if (title.StartsWith("TOKEN|", StringComparison.Ordinal))
+                if (title.StartsWith("TOKEN|", StringComparison.Ordinal) && title.Length > 6)
                     Finish(true, title[6..]);
-                else if (title.StartsWith("ERR|", StringComparison.Ordinal))
-                    Finish(false);
+            };
+            webView.CoreWebView2.NavigationCompleted += (_, e) =>
+            {
+                if (!e.IsSuccess)
+                    Finish(false, reason: "navigation failed");
+            };
+            webView.CoreWebView2.ProcessFailed += (_, e) =>
+            {
+                void Fail()
+                {
+                    if (!IsDisposed) Finish(false, reason: $"WebView2 process failed ({e.ProcessFailedKind})");
+                }
+                try
+                {
+                    if (IsHandleCreated) BeginInvoke(new Action(Fail));
+                    else Fail();
+                }
+                catch
+                {
+                    // Form is already shutting down.
+                }
             };
             timeout.Start();
             revealTimer.Start();
@@ -159,25 +187,75 @@ internal sealed class VerificationForm : Form
         }
         catch
         {
-            Finish(false);
+            Finish(false, reason: "failed to start WebView2");
         }
     }
 
-    private static string BuildHtml(string action)
+    private static string BuildHtml(string action, string siteKey)
     {
         var actionJson = JsonSerializer.Serialize(action);
+        var siteKeyJson = JsonSerializer.Serialize(siteKey);
         var html = """
 <!doctype html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;height:100%;background:#141414;color:#f5f5f7;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}.lbl{font-size:13px;color:#b3b3b3}
-</style></head><body><div class="lbl">Complete verification to start playback</div><div id="check"></div>
-<script>window.__token=null;function onloadCb(){turnstile.render('#check',{sitekey:'__SITE_KEY__',action:__ACTION__,theme:'dark',callback:function(t){window.__token=t;document.title='TOKEN|'+t;},'error-callback':function(c){document.title='ERR|'+c;return true;}});}</script>
-<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onloadCb"></script></body></html>
+html,body{margin:0;height:100%;background:#141414;color:#f5f5f7;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:12px;box-sizing:border-box}
+.lbl{font-size:13px;color:#d0d0d5;text-align:center}
+.err{font-size:12px;color:#ff6b6b;min-height:16px;text-align:center}
+.retry{display:none;background:#d50032;color:#fff;border:none;border-radius:6px;padding:7px 16px;font-size:12.5px;font-weight:700;cursor:pointer}
+.retry:hover{background:#ff1744}
+</style></head><body>
+<div class="lbl">Complete verification to start playback</div>
+<div id="check"></div>
+<div id="err" class="err"></div>
+<button id="retry" class="retry" onclick="retryWidget()">Retry verification</button>
+<script>
+window.__token=null;
+window.__status='LOADING';
+window.__widgetId=null;
+function showLoadErr(){
+  window.__status='LOAD_ERR';
+  document.getElementById('err').textContent='Could not load verification script. Check your network.';
+  document.getElementById('retry').style.display='inline-block';
+}
+function renderWidget(){
+  window.__token=null;
+  window.__status='READY';
+  document.getElementById('err').textContent='';
+  document.getElementById('retry').style.display='none';
+  if(typeof turnstile==='undefined'){showLoadErr();return;}
+  if(window.__widgetId!==null){try{turnstile.remove(window.__widgetId);}catch(e){}window.__widgetId=null;}
+  window.__widgetId=turnstile.render('#check',{
+    sitekey:__SITE_KEY__,
+    action:__ACTION__,
+    theme:'dark',
+    callback:function(t){window.__token=t;window.__status='TOKEN';document.title='TOKEN|'+t;},
+    'expired-callback':function(){
+      window.__token=null;
+      window.__status='EXPIRED';
+      document.getElementById('err').textContent='Verification expired. Please try again.';
+      document.getElementById('retry').style.display='inline-block';
+    },
+    'error-callback':function(c){
+      window.__status='ERR:'+c;
+      document.getElementById('err').textContent='Verification error ('+c+'). Click Retry to try again.';
+      document.getElementById('retry').style.display='inline-block';
+      return true;
+    }
+  });
+}
+function retryWidget(){
+  if(typeof turnstile==='undefined'){location.reload();return;}
+  renderWidget();
+}
+function onloadCb(){renderWidget();}
+</script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onloadCb" onerror="showLoadErr()"></script>
+</body></html>
 """;
-        return html.Replace("__SITE_KEY__", SiteKey, StringComparison.Ordinal)
+        return html.Replace("__SITE_KEY__", siteKeyJson, StringComparison.Ordinal)
             .Replace("__ACTION__", actionJson, StringComparison.Ordinal);
     }
 
-    private void Finish(bool success, string token = "")
+    private void Finish(bool success, string token = "", string reason = "")
     {
         if (finished) return;
         finished = true;
@@ -190,6 +268,8 @@ html,body{margin:0;height:100%;background:#141414;color:#f5f5f7;font-family:sans
         }
         else
         {
+            if (!string.IsNullOrEmpty(reason))
+                Console.Error.WriteLine("Turnstile verification failed: " + reason);
             Environment.ExitCode = 1;
         }
         Close();

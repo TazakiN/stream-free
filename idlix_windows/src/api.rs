@@ -1212,6 +1212,25 @@ impl GuestClient {
         mint_token: &dyn Fn(&str) -> Option<String>,
         on_status: Option<&dyn Fn(&str)>,
     ) -> Result<ResolvedStream, ApiError> {
+        self.resolve_stream_with_site_key(
+            content_type,
+            content_id,
+            cancel,
+            &|action, _site_key| mint_token(action),
+            on_status,
+        )
+    }
+
+    /// Same as [`GuestClient::resolve_stream`] but forwards the gate's optional
+    /// `verification.siteKey` to the token minter.
+    pub fn resolve_stream_with_site_key(
+        &self,
+        content_type: &str,
+        content_id: &str,
+        cancel: Option<&AtomicBool>,
+        mint_token: &dyn Fn(&str, Option<&str>) -> Option<String>,
+        on_status: Option<&dyn Fn(&str)>,
+    ) -> Result<ResolvedStream, ApiError> {
         let status = |msg: &str| {
             if let Some(cb) = on_status {
                 cb(msg);
@@ -1237,11 +1256,12 @@ impl GuestClient {
         }
 
         if kind == "gate" {
-            let action = info
-                .verification
-                .as_ref()
-                .map(|v| v.action_or_play())
-                .unwrap_or_else(|| "play".to_string());
+            let ver = info.verification.clone().unwrap_or_default();
+            let action = ver.action_or_play();
+            let site_key = ver
+                .site_key
+                .clone()
+                .filter(|s| !s.trim().is_empty());
             wait_for_unlock(
                 info.unlock_remaining_secs(),
                 cancel,
@@ -1250,7 +1270,7 @@ impl GuestClient {
             )?;
             check_cancel(cancel)?;
             status("Completing verification…");
-            let mut token = mint_token(&action);
+            let mut token = mint_token(&action, site_key.as_deref());
             check_cancel(cancel)?;
             let mut token = match token.take().filter(|t| !t.trim().is_empty()) {
                 Some(t) => t,
@@ -1270,12 +1290,12 @@ impl GuestClient {
                 wait_for_unlock(remaining, cancel, on_status, "Waiting for claim unlock")?;
                 check_cancel(cancel)?;
                 status("Completing verification…");
-                token = mint_token(&action).filter(|t| !t.trim().is_empty()).ok_or_else(|| {
-                    ApiError::Api {
+                token = mint_token(&action, site_key.as_deref())
+                    .filter(|t| !t.trim().is_empty())
+                    .ok_or_else(|| ApiError::Api {
                         status: 0,
                         message: "Verification token unavailable or cancelled".into(),
-                    }
-                })?;
+                    })?;
                 check_cancel(cancel)?;
                 status("Claiming playback session…");
                 claim = self.claim(&gate_token, &token, cancel)?;
@@ -1622,6 +1642,129 @@ mod tests {
         assert_eq!(home.above[0].data[0].title, "Mock Movie");
         assert_eq!(home.above[0].data[0].id, "m1");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn resolve_stream_passes_gate_site_key() {
+        use std::sync::{Arc, Mutex};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let responses = [
+                r#"{"kind":"gate","gateToken":"g1","verification":{"action":"play","siteKey":"0xSITE"}}"#,
+                r#"{"kind":"pentos","claim":"c1","renewalToken":"r1"}"#,
+                r#"{"url":"https://cdn.example/master.m3u8?t=abc","subtitles":[],"preferredHeights":[1080]}"#,
+            ];
+            let mut claim_body = String::new();
+            for (i, body) in responses.iter().enumerate() {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        header_end = raw.len();
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let cl = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + cl {
+                    let n = stream.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                }
+                if i == 0 {
+                    assert!(head.starts_with("GET /api/watch/play-info/movie/42 "), "{head}");
+                } else if i == 1 {
+                    assert!(head.starts_with("POST /api/watch/session/claim "), "{head}");
+                    claim_body = String::from_utf8_lossy(&raw[header_end..]).to_string();
+                } else {
+                    assert!(head.starts_with("POST /api/watch/session/redeem "), "{head}");
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+            claim_body
+        });
+
+        let client = GuestClient::with_base(format!("http://{addr}/api"));
+        let seen: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_cb = Arc::clone(&seen);
+        let resolved = client
+            .resolve_stream_with_site_key(
+                "movie",
+                "42",
+                None,
+                &move |action, site_key| {
+                    seen_cb
+                        .lock()
+                        .unwrap()
+                        .push((action.to_string(), site_key.map(str::to_string)));
+                    Some("tok123".to_string())
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(resolved.url, "https://cdn.example/master.m3u8?t=abc");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("play".to_string(), Some("0xSITE".to_string()))]
+        );
+        let claim_body = server.join().unwrap();
+        assert!(claim_body.contains("\"verificationToken\":\"tok123\""), "{claim_body}");
+
+        // Legacy wrapper still works and ignores siteKey.
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = std::thread::spawn(move || {
+            for body in [
+                r#"{"kind":"gate","gateToken":"g1","verification":{"action":"play","siteKey":"0xSITE"}}"#,
+                r#"{"kind":"pentos","claim":"c1"}"#,
+                r#"{"url":"https://cdn.example/master.m3u8?t=abc"}"#,
+            ] {
+                let (mut stream, _) = listener2.accept().unwrap();
+                let mut tmp = [0u8; 4096];
+                let _ = stream.read(&mut tmp);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let client2 = GuestClient::with_base(format!("http://{addr2}/api"));
+        let legacy = client2
+            .resolve_stream("movie", "42", None, &|action| {
+                (action == "play").then(|| "tok123".to_string())
+            }, None)
+            .unwrap();
+        assert_eq!(legacy.url, "https://cdn.example/master.m3u8?t=abc");
+        server2.join().unwrap();
     }
 
     #[test]
