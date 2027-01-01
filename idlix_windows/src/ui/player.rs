@@ -26,7 +26,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled}
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindow, LoadCursorW, MoveWindow,
     PostMessageW, RegisterClassW, ShowWindow, CS_DBLCLKS, GW_CHILD, GW_HWNDNEXT, IDC_ARROW,
-    SW_HIDE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE, WM_NCHITTEST,
+    SW_HIDE, SW_SHOW, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE, WM_NCHITTEST,
 };
 
 pub const WM_APP_STREAM_RESOLVED: u32 = 0x8000 + 41;
@@ -557,6 +557,7 @@ impl<'a> PlayerController<'a> {
         };
         self.parent = Some(parent_hwnd);
         self.child = Some(child);
+        unsafe { let _ = ShowWindow(child, SW_HIDE); }
         self.request = Some(req.clone());
         self.store = Some(store);
         self.settings = settings.clone();
@@ -677,6 +678,7 @@ impl<'a> PlayerController<'a> {
         let feeder = Feeder::new(resolved.url, None, self.settings.max_quality.max(0) as u32);
         feeder.start().map_err(|e| e.to_string())?;
         let child = self.child.ok_or("player surface is closed")?;
+        unsafe { let _ = ShowWindow(child, SW_HIDE); }
         let mut cfg = MpvConfig::from_settings(&self.settings);
         cfg.wid = Some(child.0 as isize);
         cfg.title = self
@@ -954,6 +956,7 @@ impl<'a> PlayerController<'a> {
                     self.overlay.status_text.clear();
                     self.overlay.status_detail = None;
                     if let Some(child) = self.child {
+                        unsafe { let _ = ShowWindow(child, SW_SHOW); }
                         enable_mpv_child_input(child);
                     }
                     if let Some(req) = &self.request {
@@ -1000,6 +1003,7 @@ impl<'a> PlayerController<'a> {
                         continue;
                     }
                     if reason == MPV_END_FILE_REASON_ERROR || error < 0 {
+                        if let Some(child) = self.child { unsafe { let _ = ShowWindow(child, SW_HIDE); } }
                         if self.recovery_count < 4 {
                             self.recovery_count += 1;
                             self.force_sw_decode = true;
