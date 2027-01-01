@@ -202,6 +202,7 @@ class App:
         )
 
     def _on_settings_changed(self, *_args):
+        self.player_view.refresh_settings()
         page = self.stack.get_visible_child_name()
         if page == "browse":
             self.browse_view.refresh_home_rows()

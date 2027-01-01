@@ -402,13 +402,18 @@ def resolve_stream(
         kind = info.get("kind")
 
     if kind == "gate":
-        action = (info.get("verification") or {}).get("action", "play")
+        ver = info.get("verification") or {}
+        action = ver.get("action", "play")
+        site_key = ver.get("siteKey") or None
         wait_until_unlock(
             info, cancel=cancel, on_status=status, label="Waiting for gate unlock"
         )
         _check_cancel(cancel)
         status("Completing verification…")
-        token = mint_token(action)
+        try:
+            token = mint_token(action, site_key)
+        except TypeError:
+            token = mint_token(action)
         _check_cancel(cancel)
         if not token:
             raise ApiError(0, "Verification token unavailable or cancelled")
@@ -420,7 +425,10 @@ def resolve_stream(
             )
             _check_cancel(cancel)
             status("Completing verification…")
-            token = mint_token(action)
+            try:
+                token = mint_token(action, site_key)
+            except TypeError:
+                token = mint_token(action)
             _check_cancel(cancel)
             if not token:
                 raise ApiError(0, "Verification token unavailable or cancelled")

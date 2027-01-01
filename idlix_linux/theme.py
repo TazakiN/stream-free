@@ -1203,6 +1203,120 @@ def css():
         box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.65);
     }}
 
+    /* --- in-player episodes drawer ----------------------------------------- */
+
+    .player-ep-drawer {{
+        background-color: #111116;
+        border-left: 1px solid rgba(255, 255, 255, 0.12);
+    }}
+
+    .player-drawer-header {{
+        background-color: #16161D;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        padding: 14px 16px 12px 16px;
+    }}
+
+    .player-drawer-title {{
+        color: #FFFFFF;
+        font-size: 15px;
+        font-weight: 700;
+    }}
+
+    .player-drawer-bar {{
+        background-color: rgba(255, 255, 255, 0.03);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        padding: 10px 16px;
+    }}
+
+    button.player-drawer-close {{
+        background-color: rgba(255, 255, 255, 0.06);
+        color: #E0E0E0;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 999px;
+        min-width: 30px;
+        min-height: 30px;
+        padding: 0;
+        font-size: 15px;
+        font-weight: 700;
+        box-shadow: none;
+    }}
+
+    button.player-drawer-close:hover {{
+        background-color: rgba(255, 255, 255, 0.18);
+        border-color: rgba(255, 255, 255, 0.42);
+        color: #FFFFFF;
+    }}
+
+    button.player-drawer-close:focus {{
+        outline: none;
+    }}
+
+    button.drawer-ep-row {{
+        background-color: rgba(255, 255, 255, 0.03);
+        border: 1px solid rgba(255, 255, 255, 0.07);
+        border-radius: 8px;
+        padding: 8px 10px;
+        box-shadow: none;
+        transition: background-color 130ms ease, border-color 130ms ease;
+    }}
+
+    button.drawer-ep-row:hover {{
+        background-color: rgba(255, 255, 255, 0.09);
+        border-color: rgba(255, 255, 255, 0.24);
+    }}
+
+    button.drawer-ep-row:focus {{
+        outline: none;
+        border-color: rgba(255, 255, 255, 0.55);
+    }}
+
+    button.drawer-ep-row.playing {{
+        background-color: rgba(213, 0, 50, 0.18);
+        border-color: {IDLIX_RED};
+    }}
+
+    button.drawer-ep-row.playing:hover {{
+        background-color: rgba(213, 0, 50, 0.26);
+        border-color: {IDLIX_RED};
+    }}
+
+    button.drawer-ep-row:disabled {{
+        opacity: 0.45;
+    }}
+
+    .badge-playing {{
+        background-color: {IDLIX_RED};
+        color: #FFFFFF;
+        border-radius: 4px;
+        padding: 1px 6px;
+        font-size: 9.5px;
+        font-weight: 800;
+        letter-spacing: 0.06em;
+    }}
+
+    .badge-upnext {{
+        background-color: rgba(255, 255, 255, 0.14);
+        color: #F0F0F0;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 4px;
+        padding: 1px 6px;
+        font-size: 9.5px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+    }}
+
+    .drawer-ep-title {{
+        color: #FFFFFF;
+        font-size: 13px;
+        font-weight: 700;
+    }}
+
+    .drawer-ep-meta {{
+        color: {TEXT_2};
+        font-size: 11.5px;
+        font-weight: 500;
+    }}
+
     button.back-to-top {{
         background-color: rgba(24, 24, 30, 0.90);
         color: #FFFFFF;

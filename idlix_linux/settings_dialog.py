@@ -23,9 +23,17 @@ _QUALITY_OPTIONS = [
 ]
 
 _SKIP_INTRO_OPTIONS = [
+    ("0", "Off"),
     ("60", "60s"),
-    ("85", "85s"),
+    ("85", "85s (Default)"),
     ("90", "90s"),
+]
+
+_SKIP_OUTRO_OPTIONS = [
+    ("0", "Off"),
+    ("60", "Last 60s"),
+    ("90", "Last 90s (Default)"),
+    ("120", "Last 120s"),
 ]
 
 _SUB_LANG_OPTIONS = [
@@ -63,13 +71,16 @@ _SHORTCUT_GROUPS = [
         "Player",
         [
             ("Space", "Play / Pause"),
-            ("← / →", "Seek backward / forward"),
+            ("← / →", "Seek backward / forward (10s)"),
             ("↑ / ↓", "Volume up / down"),
             ("M", "Mute / Unmute"),
-            ("F11 / F", "Toggle fullscreen"),
+            ("E", "Toggle Episodes drawer (switch episode / season)"),
+            ("S", "Skip Intro"),
+            ("N", "Skip Outro / Next Episode"),
+            ("A", "Toggle Auto-Next Episode (ON / OFF)"),
             ("B", "Bookmark current scene"),
-            ("S", "Cycle / toggle subtitles"),
-            ("Esc", "Exit fullscreen / close overlay / go back"),
+            ("F11 / F", "Toggle fullscreen"),
+            ("Esc", "Close Episodes drawer / exit fullscreen / go back"),
         ],
     ),
 ]
@@ -274,9 +285,27 @@ def show_settings_dialog(parent_window, on_settings_changed=None):
     )
     playback_card.pack_start(
         _make_setting_row(
-            "Skip Intro Seconds",
-            "Jump length used by the Skip Intro button",
+            "Skip Intro Fallback",
+            "Jump length when a stream has no embedded intro chapter",
             skip_intro_combo,
+        ),
+        False,
+        False,
+        0,
+    )
+
+    skip_outro_combo = _make_combo(_SKIP_OUTRO_OPTIONS)
+    skip_outro_combo.connect(
+        "changed",
+        lambda c: apply_setting("skip_outro_secs", int(c.get_active_id()))
+        if c.get_active_id() is not None
+        else None,
+    )
+    playback_card.pack_start(
+        _make_setting_row(
+            "Skip Outro Window",
+            "Show Skip Outro near episode end when no outro chapter exists",
+            skip_outro_combo,
         ),
         False,
         False,
@@ -480,6 +509,11 @@ def show_settings_dialog(parent_window, on_settings_changed=None):
                 skip_intro_combo,
                 _SKIP_INTRO_OPTIONS,
                 settings.get("skip_intro_secs", 85),
+            )
+            _set_combo_value(
+                skip_outro_combo,
+                _SKIP_OUTRO_OPTIONS,
+                settings.get("skip_outro_secs", 90),
             )
             _set_combo_value(
                 sub_lang_combo, _SUB_LANG_OPTIONS, settings.get("sub_lang", "id")

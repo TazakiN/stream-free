@@ -1458,6 +1458,8 @@ class DetailView:
                 "seriesSlug": series_slug,
                 "seasonNumber": season_num,
                 "episodeNumber": ep_num,
+                "episodeName": ep_name,
+                "runtime": ep.get("runtime"),
                 "stillPath": ep.get("stillPath") or series_backdrop,
                 "posterPath": series_poster,
             }

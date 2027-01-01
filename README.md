@@ -26,7 +26,9 @@ Native Linux desktop streaming client built with **GTK 3**, **Pillow**, and **li
 - **Playback & Linux Desktop Integration**
   - Embedded **libmpv** (`X11`/`XWayland` `wid` with automatic Wayland fallback) + bundled `idlix_osc.lua` and `Plus Jakarta Sans` fonts.
   - Local loopback **HLS Feeder** with bounded keep-alive connection pooling, chunked streaming, HTTP `Range` passthrough, quality normalization & switching (defaults to highest available, e.g. `720p`), and automatic premature-EOF recovery.
-  - **Up Next** countdown overlay & **Skip Intro (`S`)** button during episodes.
+  - **In-Player Episodes Drawer (`E`):** view all episodes and switch seasons without leaving the player, complete with thumbnails, watched checkmarks, `NOW PLAYING` / `UP NEXT` badges, and cross-season handoff.
+  - **Skip Intro (`S`), Skip Outro (`N`), & Up Next:** rendered directly inside mpv's OpenGL OSD (never occluded on X11/Wayland), with automatic chapter detection (`Opening`/`Ending`/`Credits`) and configurable fallback windows.
+  - **Toggleable Auto-Next Episode (`A`):** turn Auto-Next ON or OFF anytime from the Episodes Drawer, OSC Settings menu, Up Next card, or App Settings.
   - **MPRIS2 D-Bus** media-key integration, **Idle Inhibit** during playback, single-instance `Gtk.Application`, persisted window geometry, CLI flags, and `idlix://` URI support.
 
 ---
@@ -100,10 +102,13 @@ idlix "idlix://movie/dune-part-two-2024"
 | Player | `Space` | Play / Pause |
 | Player | `←` / `→` | Seek -10s / +10s |
 | Player | `↑` / `↓` / `M` | Volume ±5% / Mute |
-| Player | `F` or `F11` | Toggle Fullscreen |
-| Player | `B` | Bookmark current scene timestamp |
+| Player | `E` | Toggle Episodes drawer (view/pick episode & season) |
 | Player | `S` | Skip Intro |
-| Player | `Esc` / `BackSpace` | Exit fullscreen / Leave player |
+| Player | `N` | Skip Outro / Next Episode |
+| Player | `A` | Toggle Auto-Next Episode (ON / OFF) |
+| Player | `B` | Bookmark current scene timestamp |
+| Player | `F` or `F11` | Toggle Fullscreen |
+| Player | `Esc` / `BackSpace` | Close drawer / Exit fullscreen / Leave player |
 | Global | `Ctrl+Q` | Quit |
 
 ---

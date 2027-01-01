@@ -56,6 +56,7 @@ DEFAULT_SETTINGS = {
     "volume_boost": False,
     "autoplay_next": True,
     "skip_intro_secs": 85,
+    "skip_outro_secs": 90,
     "window_width": 1360,
     "window_height": 860,
     "window_maximized": False,
