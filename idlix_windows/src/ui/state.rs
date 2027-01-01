@@ -565,6 +565,7 @@ pub enum HitAction {
     PlayerSkipIntro,
     PlayerSkipOutro,
     PlayerEpisodes,
+    PlayerSeason(i64),
     PlayerEpisode(usize),
     PlayerToggleAutoNext,
     PlayerPlayUpNext,

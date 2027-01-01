@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
@@ -8,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use idlix_windows::api::{ApiError, GuestClient, WEB_ORIGIN};
 use idlix_windows::feeder::Feeder;
-use idlix_windows::models::{AppSettings, CaptionPrefs, ResolvedStream, SubtitleTrack};
+use idlix_windows::models::{
+    AppSettings, CaptionPrefs, MediaItem, ResolvedStream, SeasonInfo, SubtitleTrack,
+};
 use idlix_windows::mpv::{
     Mpv, MpvConfig, MpvEvent, MPV_END_FILE_REASON_EOF, MPV_END_FILE_REASON_ERROR,
     MPV_END_FILE_REASON_QUIT, MPV_END_FILE_REASON_STOP,
@@ -29,7 +32,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_SHOW, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE, WM_NCHITTEST,
 };
 
+use super::state::build_season_playlist;
+
 pub const WM_APP_STREAM_RESOLVED: u32 = 0x8000 + 41;
+pub const WM_APP_FEEDER_AUTH_EXPIRED: u32 = 0x8000 + 42;
 const MPV_HOST_CLASS: windows::core::PCWSTR = w!("IdlixMpvHostWnd");
 const MAX_LOCAL_SUBTITLES: usize = 8;
 const MAX_SUBTITLE_BYTES: u64 = 2 * 1024 * 1024;
@@ -71,6 +77,13 @@ impl PlayRequest {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeasonOption {
+    pub number: i64,
+    pub label: String,
+    pub episode_count: Option<i64>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PlayerOverlayState {
     pub status_text: String,
@@ -86,6 +99,11 @@ pub struct PlayerOverlayState {
     pub is_fullscreen: bool,
     pub paused: bool,
     pub drawer_open: bool,
+    pub series_title: String,
+    pub seasons: Vec<SeasonOption>,
+    pub drawer_season: i64,
+    pub season_loading: bool,
+    pub season_error: Option<String>,
     pub episodes: Vec<(String, bool, bool)>,
     pub current_episode: usize,
     pub auto_next: bool,
@@ -297,6 +315,126 @@ fn format_timestamp(secs: f64) -> String {
     }
 }
 
+fn json_i64(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+fn season_label(number: i64) -> String {
+    if number == 0 {
+        "Specials".to_string()
+    } else {
+        format!("Season {number}")
+    }
+}
+
+fn season_option(number: i64, episode_count: Option<i64>) -> SeasonOption {
+    SeasonOption {
+        number,
+        label: season_label(number),
+        episode_count,
+    }
+}
+
+fn build_season_options(series: &MediaItem, current_season: i64) -> Vec<SeasonOption> {
+    let mut list: Vec<SeasonOption> = series
+        .seasons
+        .iter()
+        .filter(|s| s.season_number.is_some())
+        .map(|s| season_option(s.number(), s.episode_count))
+        .collect();
+    list.sort_by_key(|s| s.number);
+    list.dedup_by_key(|s| s.number);
+    if list.is_empty() {
+        list.push(season_option(current_season, None));
+    }
+    list
+}
+
+fn current_season_number(req: &PlayRequest) -> i64 {
+    req.meta
+        .get("seasonNumber")
+        .and_then(json_i64)
+        .or_else(|| {
+            req.playlist
+                .get(req.playlist_index)
+                .and_then(|e| e.meta.get("seasonNumber"))
+                .and_then(json_i64)
+        })
+        .unwrap_or(1)
+}
+
+fn series_slug_for_request(req: &PlayRequest) -> Option<String> {
+    let from_meta = req
+        .meta
+        .get("seriesSlug")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            req.meta
+                .get("slug")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .map(str::to_string);
+    from_meta.or_else(|| {
+        req.playlist.iter().find_map(|e| {
+            e.meta
+                .get("seriesSlug")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        })
+    })
+}
+
+fn series_title_for_request(req: &PlayRequest) -> String {
+    if let Some(t) = req
+        .meta
+        .get("seriesTitle")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
+        return t.to_string();
+    }
+    if let Some(t) = req.playlist.iter().find_map(|e| {
+        e.meta
+            .get("seriesTitle")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+    }) {
+        return t;
+    }
+    req.title
+        .split(" — ")
+        .next()
+        .unwrap_or(&req.title)
+        .trim()
+        .to_string()
+}
+
+fn client_from(api: &GuestClient) -> GuestClient {
+    GuestClient::with_base_and_ua(api.base().to_string(), api.user_agent().to_string())
+}
+
+enum SeasonFetchOutcome {
+    Series {
+        generation: u64,
+        result: Result<MediaItem, String>,
+        current_season: Option<(i64, Result<SeasonInfo, String>)>,
+    },
+    Season {
+        generation: u64,
+        season_num: i64,
+        result: Result<SeasonInfo, String>,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+struct CachedSeason {
+    playlist: Vec<PlaylistEntry>,
+}
+
 fn apply_captions_to_mpv(mpv: &Mpv, c: &CaptionPrefs) {
     let font_name = match c.font.trim().to_ascii_lowercase().as_str() {
         "serif" => "Serif",
@@ -384,6 +522,15 @@ pub struct PlayerController<'a> {
     status_phase: String,
     last_pos: f64,
     last_dur: f64,
+    playback_generation: u64,
+    series_slug: Option<String>,
+    series_title: String,
+    series_item: Option<MediaItem>,
+    playing_season: i64,
+    season_cache: HashMap<i64, CachedSeason>,
+    series_generation: u64,
+    season_generation: u64,
+    season_results: Arc<Mutex<Vec<SeasonFetchOutcome>>>,
 }
 
 impl<'a> Default for PlayerController<'a> {
@@ -420,6 +567,15 @@ impl<'a> Default for PlayerController<'a> {
             status_phase: String::new(),
             last_pos: 0.0,
             last_dur: 0.0,
+            playback_generation: 0,
+            series_slug: None,
+            series_title: String::new(),
+            series_item: None,
+            playing_season: 0,
+            season_cache: HashMap::new(),
+            series_generation: 0,
+            season_generation: 0,
+            season_results: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -442,6 +598,7 @@ impl<'a> PlayerController<'a> {
     }
 
     fn spawn_resolver(&mut self, parent_hwnd: HWND, api: &GuestClient, content_type: String, content_id: String) -> Result<(), String> {
+        self.playback_generation = self.playback_generation.wrapping_add(1);
         if let Some(c) = self.cancel.take() {
             c.store(true, Ordering::SeqCst);
         }
@@ -463,12 +620,11 @@ impl<'a> PlayerController<'a> {
                 .name("idlix-stream-resolver".into())
                 .stack_size(256 * 1024)
                 .spawn(move || {
-                    // HOOK_AFTER_MERGE: replace with resolve_stream_with_site_key(... mint_token_cancel_with_site_key ...).
-                    let result = client.resolve_stream(
+                    let result = client.resolve_stream_with_site_key(
                         &content_type,
                         &content_id,
                         Some(&cancel),
-                        &|action| idlix_windows::turnstile::mint_token(action, Some(&cancel)).ok(),
+                        &|action, site_key| idlix_windows::turnstile::mint_token_with_site_key(action, site_key, Some(&cancel)).ok(),
                         Some(&|phase| {
                             let message = if phase.starts_with("Waiting for") {
                                 let countdown = phase
@@ -582,17 +738,348 @@ impl<'a> PlayerController<'a> {
             status_detail: Some("Berjalan 0s · estimasi ~5–10 dtk".into()),
             ..Default::default()
         };
-        self.spawn_resolver(parent_hwnd, api, req.content_type, req.content_id)
+        self.init_season_context(&req);
+        self.spawn_resolver(
+            parent_hwnd,
+            api,
+            req.content_type.clone(),
+            req.content_id.clone(),
+        )?;
+        if req.is_episode() && self.series_slug.is_some() {
+            self.spawn_series_hydration(api, req.playlist.is_empty());
+        }
+        Ok(())
     }
 
-    fn switch_to_playlist_index(
+    fn init_season_context(&mut self, req: &PlayRequest) {
+        self.series_generation = self.series_generation.wrapping_add(1);
+        self.season_generation = self.season_generation.wrapping_add(1);
+        self.season_cache.clear();
+        self.series_item = None;
+        self.series_slug = None;
+        self.series_title.clear();
+        self.playing_season = 0;
+        self.season_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.overlay.series_title.clear();
+        self.overlay.seasons.clear();
+        self.overlay.drawer_season = 0;
+        self.overlay.season_loading = false;
+        self.overlay.season_error = None;
+        self.overlay.episodes.clear();
+        self.overlay.current_episode = usize::MAX;
+
+        if !req.is_episode() {
+            return;
+        }
+        let season = current_season_number(req);
+        let title = series_title_for_request(req);
+        self.playing_season = season;
+        self.series_title = title.clone();
+        self.series_slug = series_slug_for_request(req);
+        self.overlay.series_title = title;
+        self.overlay.drawer_season = season;
+        self.overlay.seasons = vec![season_option(season, None)];
+        if !req.playlist.is_empty() {
+            self.season_cache.insert(
+                season,
+                CachedSeason {
+                    playlist: req.playlist.clone(),
+                },
+            );
+        }
+        self.sync_overlay_episodes();
+    }
+
+    fn spawn_series_hydration(&mut self, api: &GuestClient, need_current: bool) {
+        let Some(slug) = self.series_slug.clone() else {
+            return;
+        };
+        let generation = self.series_generation;
+        let current_season = self.playing_season;
+        let client = client_from(api);
+        let results = Arc::clone(&self.season_results);
+        let _ = std::thread::Builder::new()
+            .name("idlix-series-hydrate".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let result = client.series_detail(&slug).map_err(|e| e.to_string());
+                let current = need_current.then(|| {
+                    (
+                        current_season,
+                        client
+                            .season_episodes(&slug, current_season)
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+                let outcome = SeasonFetchOutcome::Series {
+                    generation,
+                    result,
+                    current_season: current,
+                };
+                if let Ok(mut slot) = results.lock() {
+                    slot.push(outcome);
+                }
+            });
+    }
+
+    fn build_playlist_for_season(
+        &self,
+        season_num: i64,
+        info: &SeasonInfo,
+    ) -> Vec<PlaylistEntry> {
+        let mut series = self
+            .series_item
+            .clone()
+            .or_else(|| info.series.clone())
+            .unwrap_or_default();
+        if series.content_type.trim().is_empty() {
+            series.content_type = "tv_series".into();
+        }
+        if series.title.trim().is_empty() {
+            series.title = self.series_title.clone();
+        }
+        if series
+            .slug
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            series.slug = self.series_slug.clone();
+        }
+        build_season_playlist(&series, season_num, &info.episodes)
+    }
+
+    fn adopt_playlist_if_needed(&mut self, season_num: i64, playlist: &[PlaylistEntry]) {
+        if season_num != self.playing_season || playlist.is_empty() {
+            return;
+        }
+        let Some(req) = self.request.as_mut() else {
+            return;
+        };
+        if !req.playlist.is_empty() {
+            return;
+        }
+        let cur_id = req.content_id.clone();
+        let cur_ep = req.meta.get("episodeNumber").and_then(json_i64);
+        let matched = playlist
+            .iter()
+            .position(|e| !cur_id.is_empty() && e.content_id == cur_id)
+            .or_else(|| {
+                cur_ep.and_then(|n| {
+                    playlist.iter().position(|e| {
+                        e.meta.get("episodeNumber").and_then(json_i64) == Some(n)
+                    })
+                })
+            })
+            .unwrap_or(0);
+        req.playlist = playlist.to_vec();
+        req.playlist_index = matched;
+    }
+
+    fn sync_overlay_episodes(&mut self) {
+        let drawer_season = self.overlay.drawer_season;
+        let mut episodes = Vec::new();
+        let mut current = usize::MAX;
+        if let Some(cached) = self.season_cache.get(&drawer_season) {
+            episodes = cached
+                .playlist
+                .iter()
+                .map(|e| (e.title.clone(), e.has_video(), true))
+                .collect();
+        }
+        if let Some(req) = &self.request {
+            if req.is_episode() && self.playing_season == drawer_season {
+                if episodes.is_empty() && !req.playlist.is_empty() {
+                    episodes = req
+                        .playlist
+                        .iter()
+                        .map(|e| (e.title.clone(), e.has_video(), true))
+                        .collect();
+                }
+                current = req
+                    .playlist
+                    .iter()
+                    .position(|e| e.content_id == req.content_id)
+                    .unwrap_or(req.playlist_index);
+            }
+        }
+        self.overlay.episodes = episodes;
+        self.overlay.current_episode = current;
+    }
+
+    fn poll_season_results(&mut self) -> bool {
+        let outcomes: Vec<SeasonFetchOutcome> = {
+            let mut slot = self
+                .season_results
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *slot)
+        };
+        let mut changed = false;
+        for outcome in outcomes {
+            changed |= self.apply_season_outcome(outcome);
+        }
+        changed
+    }
+
+    fn apply_season_outcome(&mut self, outcome: SeasonFetchOutcome) -> bool {
+        match outcome {
+            SeasonFetchOutcome::Series {
+                generation,
+                result,
+                current_season,
+            } => {
+                if generation != self.series_generation {
+                    return false;
+                }
+                match result {
+                    Ok(series) => {
+                        let title = series.display_title().trim().to_string();
+                        if !title.is_empty() {
+                            self.series_title = title;
+                            self.overlay.series_title = self.series_title.clone();
+                        }
+                        self.overlay.seasons =
+                            build_season_options(&series, self.playing_season);
+                        self.series_item = Some(series);
+                    }
+                    Err(_) => {
+                        if self.overlay.seasons.is_empty() {
+                            self.overlay.seasons = vec![season_option(self.playing_season, None)];
+                        }
+                    }
+                }
+                if let Some((season_num, season_res)) = current_season {
+                    match season_res {
+                        Ok(info) => {
+                            let playlist = self.build_playlist_for_season(season_num, &info);
+                            self.season_cache.insert(
+                                season_num,
+                                CachedSeason {
+                                    playlist: playlist.clone(),
+                                },
+                            );
+                            self.adopt_playlist_if_needed(season_num, &playlist);
+                        }
+                        Err(e) => {
+                            if self.overlay.drawer_season == season_num
+                                && self.overlay.episodes.is_empty()
+                            {
+                                self.overlay.season_error =
+                                    Some(format!("Could not load Season {season_num}: {e}"));
+                            }
+                        }
+                    }
+                }
+                self.sync_overlay_episodes();
+                true
+            }
+            SeasonFetchOutcome::Season {
+                generation,
+                season_num,
+                result,
+            } => {
+                if generation != self.season_generation
+                    || season_num != self.overlay.drawer_season
+                {
+                    return false;
+                }
+                self.overlay.season_loading = false;
+                match result {
+                    Ok(info) => {
+                        let playlist = self.build_playlist_for_season(season_num, &info);
+                        self.season_cache.insert(
+                            season_num,
+                            CachedSeason {
+                                playlist: playlist.clone(),
+                            },
+                        );
+                        self.adopt_playlist_if_needed(season_num, &playlist);
+                        self.overlay.season_error = None;
+                        self.sync_overlay_episodes();
+                    }
+                    Err(e) => {
+                        self.overlay.season_error =
+                            Some(format!("Could not load Season {season_num}: {e}"));
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    pub fn select_season(&mut self, season_num: i64, api: &GuestClient) -> bool {
+        if season_num == self.overlay.drawer_season {
+            return false;
+        }
+        self.overlay.drawer_season = season_num;
+        self.overlay.season_error = None;
+        if self.season_cache.contains_key(&season_num) {
+            self.overlay.season_loading = false;
+            self.sync_overlay_episodes();
+            return true;
+        }
+        if self.playing_season == season_num {
+            if let Some(req) = &self.request {
+                if !req.playlist.is_empty() {
+                    let playlist = req.playlist.clone();
+                    self.season_cache.insert(
+                        season_num,
+                        CachedSeason { playlist },
+                    );
+                    self.overlay.season_loading = false;
+                    self.sync_overlay_episodes();
+                    return true;
+                }
+            }
+        }
+        self.season_generation = self.season_generation.wrapping_add(1);
+        let generation = self.season_generation;
+        self.overlay.season_loading = true;
+        self.overlay.episodes.clear();
+        self.overlay.current_episode = usize::MAX;
+        let Some(slug) = self.series_slug.clone() else {
+            self.overlay.season_loading = false;
+            self.overlay.season_error = Some("Episode list unavailable for this stream.".into());
+            return true;
+        };
+        let client = client_from(api);
+        let results = Arc::clone(&self.season_results);
+        let spawned = std::thread::Builder::new()
+            .name("idlix-drawer-season".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let result = client
+                    .season_episodes(&slug, season_num)
+                    .map_err(|e| e.to_string());
+                if let Ok(mut slot) = results.lock() {
+                    slot.push(SeasonFetchOutcome::Season {
+                        generation,
+                        season_num,
+                        result,
+                    });
+                }
+            });
+        if spawned.is_err() {
+            self.overlay.season_loading = false;
+            self.overlay.season_error = Some(format!("Could not load Season {season_num}"));
+        }
+        true
+    }
+
+    fn switch_to_playlist_entry(
         &mut self,
         parent_hwnd: HWND,
         api: &GuestClient,
+        playlist: Vec<PlaylistEntry>,
         index: usize,
+        season: i64,
     ) -> Option<String> {
-        let current_req = self.request.as_ref()?;
-        let entry = current_req.playlist.get(index)?.clone();
+        let entry = playlist.get(index)?.clone();
         if !entry.has_video() {
             return None;
         }
@@ -602,11 +1089,12 @@ impl<'a> PlayerController<'a> {
             title: entry.title.clone(),
             meta: entry.meta.clone(),
             resume_pos: None,
-            playlist: current_req.playlist.clone(),
+            playlist,
             playlist_index: index,
         };
         self.teardown_playback();
         self.request = Some(new_req);
+        self.playing_season = season;
         self.pending_resume = None;
         self.remote_subtitles.clear();
         self.local_subtitles.clear();
@@ -623,12 +1111,42 @@ impl<'a> PlayerController<'a> {
         self.overlay.skip_intro_visible = false;
         self.overlay.up_next_text = None;
         self.overlay.up_next_countdown = 0;
+        self.sync_overlay_episodes();
         if let Err(e) = self.spawn_resolver(parent_hwnd, api, entry.content_type, entry.content_id) {
             self.overlay.loading = false;
             self.overlay.error_text = e;
             return None;
         }
         Some(entry.title)
+    }
+
+    fn switch_to_playlist_index(
+        &mut self,
+        parent_hwnd: HWND,
+        api: &GuestClient,
+        index: usize,
+    ) -> Option<String> {
+        let current_req = self.request.as_ref()?;
+        let playlist = current_req.playlist.clone();
+        let season = self.playing_season;
+        self.switch_to_playlist_entry(parent_hwnd, api, playlist, index, season)
+    }
+
+    pub fn play_drawer_episode_at(
+        &mut self,
+        index: usize,
+        parent_hwnd: HWND,
+        api: &GuestClient,
+    ) -> Option<String> {
+        let season_num = self.overlay.drawer_season;
+        let playlist = if let Some(cached) = self.season_cache.get(&season_num) {
+            cached.playlist.clone()
+        } else if self.playing_season == season_num {
+            self.request.as_ref()?.playlist.clone()
+        } else {
+            return None;
+        };
+        self.switch_to_playlist_entry(parent_hwnd, api, playlist, index, season_num)
     }
 
     pub fn play_next(&mut self, parent_hwnd: HWND, api: &GuestClient) -> Option<String> {
@@ -674,8 +1192,13 @@ impl<'a> PlayerController<'a> {
                 return Err(self.overlay.error_text.clone());
             }
         };
-        // HOOK_AFTER_MERGE: feeder.set_on_auth_expired(...) should call on_feeder_auth_expired(gen, status_code).
         let feeder = Feeder::new(resolved.url, None, self.settings.max_quality.max(0) as u32);
+        let generation = self.playback_generation;
+        let parent = self.parent.unwrap_or_default().0 as isize;
+        feeder.set_on_auth_expired(Box::new(move |status_code| unsafe {
+            let _ = PostMessageW(Some(HWND(parent as *mut _)), WM_APP_FEEDER_AUTH_EXPIRED,
+                WPARAM(generation as usize), LPARAM(status_code as isize));
+        }));
         feeder.start().map_err(|e| e.to_string())?;
         let child = self.child.ok_or("player surface is closed")?;
         unsafe { let _ = ShowWindow(child, SW_HIDE); }
@@ -742,7 +1265,8 @@ impl<'a> PlayerController<'a> {
     }
 
     // UI-thread recovery entry point for the feeder's HTTP auth-expired callback.
-    pub fn on_feeder_auth_expired(&mut self, _gen: u64, status_code: u16, parent: HWND, api: &GuestClient) -> PlayerAction {
+    pub fn on_feeder_auth_expired(&mut self, gen: u64, status_code: u16, parent: HWND, api: &GuestClient) -> PlayerAction {
+        if gen != self.playback_generation { return PlayerAction::None; }
         if self.recovery_count >= 4 { return PlayerAction::None; }
         self.recovery_count += 1;
         self.pending_resume = Some(self.last_pos.max(0.0));
@@ -762,10 +1286,13 @@ impl<'a> PlayerController<'a> {
 
     pub fn toggle_episodes_drawer(&mut self) {
         self.overlay.drawer_open = !self.overlay.drawer_open;
+        if self.overlay.drawer_open {
+            self.sync_overlay_episodes();
+        }
     }
 
     pub fn play_episode_at(&mut self, index: usize, parent: HWND, api: &GuestClient) -> Option<String> {
-        self.switch_to_playlist_index(parent, api, index)
+        self.play_drawer_episode_at(index, parent, api)
     }
 
     pub fn dismiss_up_next(&mut self) {
@@ -907,6 +1434,7 @@ impl<'a> PlayerController<'a> {
         api: &GuestClient,
         parent_hwnd: HWND,
     ) -> PlayerAction {
+        let season_changed = self.poll_season_results();
         let old_status_text = self.overlay.status_text.clone();
         let old_status_detail = self.overlay.status_detail.clone();
         if self.overlay.loading {
@@ -938,9 +1466,19 @@ impl<'a> PlayerController<'a> {
         }
         let events = match self.mpv.as_ref() {
             Some(mpv) => mpv.poll_events(32),
-            None => return if self.overlay.loading { PlayerAction::StatusChanged } else { PlayerAction::None },
+            None => {
+                return if self.overlay.loading || season_changed {
+                    PlayerAction::StatusChanged
+                } else {
+                    PlayerAction::None
+                }
+            }
         };
-        let mut action = PlayerAction::None;
+        let mut action = if season_changed {
+            PlayerAction::StatusChanged
+        } else {
+            PlayerAction::None
+        };
         let mut trigger_retry = false;
         let mut trigger_next = false;
         let mut trigger_prev = false;
@@ -1177,13 +1715,12 @@ impl<'a> PlayerController<'a> {
                 }
                 let is_ep = self.request.as_ref().is_some_and(PlayRequest::is_episode);
                 self.overlay.auto_next = self.settings.autoplay_next;
-                if let Some(req) = &self.request {
-                    self.overlay.episodes = req.playlist.iter().map(|e| (e.title.clone(), e.has_video(), true)).collect();
-                    self.overlay.current_episode = req.playlist_index;
+                if self.request.is_some() {
                     if let Some(mpv) = &self.mpv {
                         mpv.command_async(&["script-message", "idlix-osc-episodes", if is_ep { "yes" } else { "no" }, if self.find_prev_playable_index().is_some() { "yes" } else { "no" }, if self.find_next_playable_index().is_some() { "yes" } else { "no" }, if self.overlay.drawer_open { "yes" } else { "no" }]);
                     }
                 }
+                self.sync_overlay_episodes();
                 self.overlay.skip_intro_visible = should_show_skip_intro(
                     is_ep,
                     self.settings.skip_intro_secs,
@@ -1394,6 +1931,17 @@ impl<'a> PlayerController<'a> {
         self.up_next_dismissed = false;
         self.last_pos = 0.0;
         self.last_dur = 0.0;
+        self.series_slug = None;
+        self.series_title.clear();
+        self.series_item = None;
+        self.playing_season = 0;
+        self.season_cache.clear();
+        self.series_generation = self.series_generation.wrapping_add(1);
+        self.season_generation = self.season_generation.wrapping_add(1);
+        self.season_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.overlay = PlayerOverlayState::default();
     }
 }
@@ -1515,6 +2063,140 @@ mod tests {
         assert_eq!(format_qualities_csv(&[360, 0, 720, 1080]), "360,720,1080");
         assert_eq!(format_timestamp(65.0), "01:05");
         assert_eq!(format_timestamp(3661.0), "1:01:01");
+    }
+
+    #[test]
+    fn season_options_sort_dedupe_and_fallback() {
+        let series = MediaItem {
+            seasons: vec![
+                SeasonInfo {
+                    season_number: Some(2),
+                    episode_count: Some(8),
+                    ..Default::default()
+                },
+                SeasonInfo {
+                    season_number: Some(0),
+                    episode_count: Some(1),
+                    ..Default::default()
+                },
+                SeasonInfo {
+                    season_number: Some(2),
+                    episode_count: Some(99),
+                    ..Default::default()
+                },
+                SeasonInfo {
+                    season_number: None,
+                    ..Default::default()
+                },
+                SeasonInfo {
+                    season_number: Some(1),
+                    episode_count: Some(10),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let opts = build_season_options(&series, 1);
+        assert_eq!(
+            opts.iter().map(|s| s.number).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert_eq!(opts[0].label, "Specials");
+        assert_eq!(opts[1].label, "Season 1");
+        assert_eq!(opts[2].episode_count, Some(8));
+
+        let fallback = build_season_options(&MediaItem::default(), 3);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].number, 3);
+    }
+
+    #[test]
+    fn season_switch_updates_drawer_and_adopts_playlist() {
+        use idlix_windows::models::EpisodeItem;
+
+        let mut ctl = PlayerController::default();
+        let req = PlayRequest {
+            content_type: "episode".into(),
+            content_id: "ep2".into(),
+            title: "Show — S1 E2 · Two".into(),
+            meta: json!({
+                "contentType": "episode",
+                "id": "ep2",
+                "seriesSlug": "show",
+                "seriesTitle": "Show",
+                "seasonNumber": 1,
+                "episodeNumber": 2
+            }),
+            ..Default::default()
+        };
+        ctl.request = Some(req.clone());
+        ctl.init_season_context(&req);
+        assert_eq!(ctl.playing_season, 1);
+        assert_eq!(ctl.series_slug.as_deref(), Some("show"));
+        assert_eq!(ctl.overlay.drawer_season, 1);
+
+        let info = SeasonInfo {
+            season_number: Some(1),
+            episodes: vec![
+                EpisodeItem {
+                    id: "ep1".into(),
+                    episode_number: Some(1),
+                    name: "One".into(),
+                    has_video: true,
+                    content_type: "episode".into(),
+                    ..Default::default()
+                },
+                EpisodeItem {
+                    id: "ep2".into(),
+                    episode_number: Some(2),
+                    name: "Two".into(),
+                    has_video: true,
+                    content_type: "episode".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let gen = ctl.season_generation;
+        assert!(ctl.apply_season_outcome(SeasonFetchOutcome::Season {
+            generation: gen,
+            season_num: 1,
+            result: Ok(info),
+        }));
+        assert_eq!(ctl.request.as_ref().unwrap().playlist.len(), 2);
+        assert_eq!(ctl.request.as_ref().unwrap().playlist_index, 1);
+        assert_eq!(ctl.overlay.episodes.len(), 2);
+        assert_eq!(ctl.overlay.current_episode, 1);
+
+        let s2 = vec![PlaylistEntry {
+            content_type: "episode".into(),
+            content_id: "s2e1".into(),
+            title: "Show — S2 E1 · Three".into(),
+            meta: json!({
+                "contentType": "episode",
+                "id": "s2e1",
+                "seriesSlug": "show",
+                "seasonNumber": 2,
+                "episodeNumber": 1,
+                "hasVideo": true
+            }),
+        }];
+        ctl.season_cache.insert(
+            2,
+            CachedSeason {
+                playlist: s2,
+            },
+        );
+        ctl.overlay.seasons = vec![season_option(1, Some(2)), season_option(2, Some(1))];
+        let client = GuestClient::new();
+        assert!(ctl.select_season(2, &client));
+        assert_eq!(ctl.overlay.drawer_season, 2);
+        assert_eq!(ctl.overlay.episodes.len(), 1);
+        assert_eq!(ctl.overlay.current_episode, usize::MAX);
+        assert!(ctl.select_season(1, &client));
+        assert_eq!(ctl.overlay.drawer_season, 1);
+        assert_eq!(ctl.overlay.current_episode, 1);
+        assert!(!ctl.select_season(1, &client));
     }
 
     #[test]

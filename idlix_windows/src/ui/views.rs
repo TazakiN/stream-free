@@ -2346,12 +2346,60 @@ fn render_player_overlay(
         let dx = w - dw;
         fill_rect(ctx.d2d, rect_f(dx, 0.0, dw, h), rgba(0x11, 0x11, 0x16, 0.97));
         fill_rect(ctx.d2d, rect_f(dx, 0.0, 1.0, h), BORDER);
-        draw_text_vcenter(ctx.d2d, "Episodes", &ctx.d2d.subheading, rect_f(dx + 16.0, 12.0, dw - 90.0, 30.0), TEXT_PRIMARY);
+        let header = if ov.series_title.trim().is_empty() {
+            "Episodes".to_string()
+        } else {
+            truncate_chars(ov.series_title.trim(), 26)
+        };
+        draw_text_vcenter(ctx.d2d, &header, &ctx.d2d.subheading, rect_f(dx + 16.0, 12.0, dw - 90.0, 30.0), TEXT_PRIMARY);
         draw_button(ctx, state, dx + dw - 82.0, 10.0, 66.0, 30.0, if ov.auto_next { "Auto: On" } else { "Auto: Off" }, SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 5.0, &ctx.d2d.caption, HitAction::PlayerToggleAutoNext);
-        for (i, (title, playable, _watched)) in ov.episodes.iter().enumerate().take(((h - 64.0) / 50.0).max(0.0) as usize) {
-            let y = 54.0 + i as f32 * 50.0;
-            let label = format!("{}{} {}", if i == ov.current_episode { "▶ " } else { "" }, i + 1, truncate_chars(title, 27));
-            draw_button(ctx, state, dx + 12.0, y, dw - 24.0, 42.0, &label, if i == ov.current_episode { rgba(0xd5, 0, 0x32, 0.22) } else { SURFACE_ALT }, ACCENT, if *playable { TEXT_PRIMARY } else { TEXT_MUTED }, Some(BORDER), 6.0, &ctx.d2d.caption, HitAction::PlayerEpisode(i));
+
+        let mut content_y = 54.0;
+        if !ov.seasons.is_empty() {
+            let chip_h = 26.0;
+            let gap = 6.0;
+            let mut cx = dx + 12.0;
+            let mut cy = content_y;
+            for season in &ov.seasons {
+                let label = match season.episode_count {
+                    Some(n) if n > 0 => format!("{} ({n})", season.label),
+                    _ => season.label.clone(),
+                };
+                let (tw, _) = measure_text(ctx.d2d, &label, &ctx.d2d.caption, 160.0);
+                let cw = (tw + 22.0).max(54.0);
+                if cx + cw > dx + dw - 12.0 && cx > dx + 12.0 {
+                    cx = dx + 12.0;
+                    cy += chip_h + gap;
+                }
+                draw_pill_chip(
+                    ctx,
+                    state,
+                    cx,
+                    cy,
+                    &label,
+                    season.number == ov.drawer_season,
+                    chip_h,
+                    HitAction::PlayerSeason(season.number),
+                );
+                cx += cw + gap;
+            }
+            content_y = cy + chip_h + 10.0;
+        }
+
+        if ov.season_loading {
+            let msg = format!("Loading Season {} episodes…", ov.drawer_season);
+            draw_text_vcenter(ctx.d2d, &msg, &ctx.d2d.body, rect_f(dx + 16.0, content_y + 4.0, dw - 32.0, 30.0), TEXT_MUTED);
+        } else if let Some(err) = ov.season_error.as_deref() {
+            draw_text_vcenter(ctx.d2d, &truncate_chars(err, 56), &ctx.d2d.caption, rect_f(dx + 16.0, content_y + 4.0, dw - 32.0, 48.0), ACCENT);
+        } else if ov.episodes.is_empty() {
+            draw_text_vcenter(ctx.d2d, "No episodes available in this season.", &ctx.d2d.caption, rect_f(dx + 16.0, content_y + 4.0, dw - 32.0, 36.0), TEXT_MUTED);
+        } else {
+            let max_rows = ((h - content_y - 8.0) / 50.0).max(0.0) as usize;
+            for (i, (title, playable, _watched)) in ov.episodes.iter().enumerate().take(max_rows) {
+                let y = content_y + i as f32 * 50.0;
+                let label = format!("{}{} {}", if i == ov.current_episode { "▶ " } else { "" }, i + 1, truncate_chars(title, 27));
+                draw_button(ctx, state, dx + 12.0, y, dw - 24.0, 42.0, &label, if i == ov.current_episode { rgba(0xd5, 0, 0x32, 0.22) } else { SURFACE_ALT }, ACCENT, if *playable { TEXT_PRIMARY } else { TEXT_MUTED }, Some(BORDER), 6.0, &ctx.d2d.caption, HitAction::PlayerEpisode(i));
+            }
         }
     }
 

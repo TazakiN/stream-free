@@ -48,7 +48,7 @@ pub mod state;
 pub mod theme;
 pub mod views;
 
-use self::player::{PlayRequest, PlayerAction, PlayerController, WM_APP_STREAM_RESOLVED};
+use self::player::{PlayRequest, PlayerAction, PlayerController, WM_APP_FEEDER_AUTH_EXPIRED, WM_APP_STREAM_RESOLVED};
 use self::state::{
     apply_preset_to_filter, build_season_playlist, episode_meta_json, item_meta_json,
     parse_cli_args, parse_deep_link, resolve_genre_param, AppState, CliCommand, FilterMenuKind,
@@ -1495,8 +1495,12 @@ impl App {
             }
             HitAction::PlayerSkipOutro => { self.player.skip_outro(); self.invalidate(); }
             HitAction::PlayerEpisodes => { self.player.toggle_episodes_drawer(); self.invalidate(); }
+            HitAction::PlayerSeason(season_num) => {
+                self.player.select_season(season_num, &self.api);
+                self.invalidate();
+            }
             HitAction::PlayerEpisode(index) => {
-                if let Some(title) = self.player.play_episode_at(index, self.hwnd, &self.api) {
+                if let Some(title) = self.player.play_drawer_episode_at(index, self.hwnd, &self.api) {
                     self.state.player_title = title;
                     self.player.toggle_episodes_drawer();
                     self.player.resize(self.player_target_rect());
@@ -2088,6 +2092,13 @@ unsafe extern "system" fn window_proc(
                 let _ = app.player.on_stream_resolved(res);
                 app.player.resize(app.player_target_rect());
                 app.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_APP_FEEDER_AUTH_EXPIRED => {
+            if app.state.player_active {
+                let action = app.player.on_feeder_auth_expired(wparam.0 as u64, lparam.0 as u16, hwnd, &app.api);
+                app.apply_player_action(action);
             }
             LRESULT(0)
         }

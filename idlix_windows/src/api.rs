@@ -1768,6 +1768,44 @@ mod tests {
     }
 
     #[test]
+    fn season_episodes_parses_nested_and_flat_shape() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let bodies = [
+                r#"{"season":{"seasonNumber":1,"episodes":[{"id":"e1","episodeNumber":1,"name":"Nested","hasVideo":true}]}}"#,
+                r#"{"episodes":[{"id":"e2","episodeNumber":2,"name":"Flat","hasVideo":false}]}"#,
+            ];
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut tmp = [0u8; 4096];
+                let _ = stream.read(&mut tmp);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let client = GuestClient::with_base(format!("http://{addr}/api"));
+        let nested = client.season_episodes("show", 1).unwrap();
+        assert_eq!(nested.number(), 1);
+        assert_eq!(nested.episodes.len(), 1);
+        assert_eq!(nested.episodes[0].id, "e1");
+        assert_eq!(nested.episodes[0].name, "Nested");
+        assert!(nested.episodes[0].has_video);
+
+        let flat = client.season_episodes("show", 2).unwrap();
+        assert_eq!(flat.number(), 2);
+        assert_eq!(flat.episodes.len(), 1);
+        assert_eq!(flat.episodes[0].id, "e2");
+        assert!(!flat.episodes[0].has_video);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn url_parse_and_percent_helpers() {
         let p = http::parse_url("https://api.idlixku.com/api/movies?page=1").unwrap();
         assert!(p.secure);
