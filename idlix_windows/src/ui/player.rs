@@ -26,7 +26,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled}
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindow, LoadCursorW, MoveWindow,
     PostMessageW, RegisterClassW, ShowWindow, CS_DBLCLKS, GW_CHILD, GW_HWNDNEXT, IDC_ARROW,
-    SW_HIDE, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE, WM_NCHITTEST,
+    SW_HIDE, SW_SHOW, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE, WM_NCHITTEST,
 };
 
 pub const WM_APP_STREAM_RESOLVED: u32 = 0x8000 + 41;
@@ -78,12 +78,17 @@ pub struct PlayerOverlayState {
     pub error_text: String,
     pub loading: bool,
     pub skip_intro_visible: bool,
+    pub skip_outro_visible: bool,
     pub up_next_text: Option<String>,
     pub up_next_countdown: u32,
     pub active_quality: u32,
     pub available_qualities: Vec<u32>,
     pub is_fullscreen: bool,
     pub paused: bool,
+    pub drawer_open: bool,
+    pub episodes: Vec<(String, bool, bool)>,
+    pub current_episode: usize,
+    pub auto_next: bool,
 }
 
 fn ensure_mpv_host_class() {
@@ -367,6 +372,8 @@ pub struct PlayerController<'a> {
     remote_subtitles: Vec<SubtitleTrack>,
     local_subtitles: Vec<PathBuf>,
     auto_recovered: bool,
+    recovery_count: u8,
+    force_sw_decode: bool,
     skip_intro_done: bool,
     up_next_dismissed: bool,
     reloading_quality: bool,
@@ -401,6 +408,8 @@ impl<'a> Default for PlayerController<'a> {
             remote_subtitles: Vec::new(),
             local_subtitles: Vec::new(),
             auto_recovered: false,
+            recovery_count: 0,
+            force_sw_decode: false,
             skip_intro_done: false,
             up_next_dismissed: false,
             reloading_quality: false,
@@ -416,6 +425,10 @@ impl<'a> Default for PlayerController<'a> {
 }
 
 impl<'a> PlayerController<'a> {
+    pub fn refresh_settings(&mut self, settings: &AppSettings) {
+        self.settings = settings.clone();
+        self.overlay.auto_next = settings.autoplay_next;
+    }
     fn find_next_playable_index(&self) -> Option<usize> {
         let req = self.request.as_ref()?;
         ((req.playlist_index + 1)..req.playlist.len()).find(|&i| req.playlist[i].has_video())
@@ -450,6 +463,7 @@ impl<'a> PlayerController<'a> {
                 .name("idlix-stream-resolver".into())
                 .stack_size(256 * 1024)
                 .spawn(move || {
+                    // HOOK_AFTER_MERGE: replace with resolve_stream_with_site_key(... mint_token_cancel_with_site_key ...).
                     let result = client.resolve_stream(
                         &content_type,
                         &content_id,
@@ -543,6 +557,7 @@ impl<'a> PlayerController<'a> {
         };
         self.parent = Some(parent_hwnd);
         self.child = Some(child);
+        unsafe { let _ = ShowWindow(child, SW_HIDE); }
         self.request = Some(req.clone());
         self.store = Some(store);
         self.settings = settings.clone();
@@ -551,6 +566,8 @@ impl<'a> PlayerController<'a> {
         self.remote_subtitles.clear();
         self.local_subtitles.clear();
         self.auto_recovered = false;
+        self.recovery_count = 0;
+        self.force_sw_decode = false;
         self.skip_intro_done = false;
         self.up_next_dismissed = false;
         self.reloading_quality = false;
@@ -657,9 +674,11 @@ impl<'a> PlayerController<'a> {
                 return Err(self.overlay.error_text.clone());
             }
         };
+        // HOOK_AFTER_MERGE: feeder.set_on_auth_expired(...) should call on_feeder_auth_expired(gen, status_code).
         let feeder = Feeder::new(resolved.url, None, self.settings.max_quality.max(0) as u32);
         feeder.start().map_err(|e| e.to_string())?;
         let child = self.child.ok_or("player surface is closed")?;
+        unsafe { let _ = ShowWindow(child, SW_HIDE); }
         let mut cfg = MpvConfig::from_settings(&self.settings);
         cfg.wid = Some(child.0 as isize);
         cfg.title = self
@@ -668,6 +687,7 @@ impl<'a> PlayerController<'a> {
             .map(|r| r.title.clone())
             .unwrap_or_default();
         cfg.captions = self.captions.clone();
+        if self.force_sw_decode { cfg.hwdec = "no".into(); }
         cfg.has_next = self.find_next_playable_index().is_some();
         cfg.has_previous = self.find_prev_playable_index().is_some();
         cfg.active_quality = feeder.active_quality();
@@ -710,6 +730,42 @@ impl<'a> PlayerController<'a> {
         self.overlay.skip_intro_visible = false;
         self.overlay.status_text = format!("Skipped +{secs}s");
         true
+    }
+
+    pub fn skip_outro(&mut self) -> bool {
+        if self.settings.skip_outro_secs <= 0 || self.last_dur <= 0.0 { return false; }
+        let Some(mpv) = &self.mpv else { return false; };
+        mpv.seek_absolute((self.last_dur - self.settings.skip_outro_secs as f64).max(0.0));
+        self.overlay.skip_outro_visible = false;
+        self.overlay.status_text = "Skipping outro".into();
+        true
+    }
+
+    // UI-thread recovery entry point for the feeder's HTTP auth-expired callback.
+    pub fn on_feeder_auth_expired(&mut self, _gen: u64, status_code: u16, parent: HWND, api: &GuestClient) -> PlayerAction {
+        if self.recovery_count >= 4 { return PlayerAction::None; }
+        self.recovery_count += 1;
+        self.pending_resume = Some(self.last_pos.max(0.0));
+        self.overlay.status_text = format!("Refreshing stream session (HTTP {status_code})…");
+        let _ = self.retry(parent, api);
+        PlayerAction::StatusChanged
+    }
+
+    pub fn toggle_auto_next(&mut self, store: &Store) {
+        self.settings.autoplay_next = !self.settings.autoplay_next;
+        store.update_setting("autoplay_next", &json!(self.settings.autoplay_next));
+        self.up_next_dismissed = false;
+        if let Some(mpv) = &self.mpv {
+            mpv.command_async(&["script-message", "idlix-osc-autonext", if self.settings.autoplay_next { "yes" } else { "no" }]);
+        }
+    }
+
+    pub fn toggle_episodes_drawer(&mut self) {
+        self.overlay.drawer_open = !self.overlay.drawer_open;
+    }
+
+    pub fn play_episode_at(&mut self, index: usize, parent: HWND, api: &GuestClient) -> Option<String> {
+        self.switch_to_playlist_index(parent, api, index)
     }
 
     pub fn dismiss_up_next(&mut self) {
@@ -893,12 +949,14 @@ impl<'a> PlayerController<'a> {
             match ev {
                 MpvEvent::FileLoaded => {
                     self.is_loaded = true;
+                    self.recovery_count = 0;
                     self.reloading_quality = false;
                     self.overlay.loading = false;
                     self.overlay.error_text.clear();
                     self.overlay.status_text.clear();
                     self.overlay.status_detail = None;
                     if let Some(child) = self.child {
+                        unsafe { let _ = ShowWindow(child, SW_SHOW); }
                         enable_mpv_child_input(child);
                     }
                     if let Some(req) = &self.request {
@@ -945,6 +1003,14 @@ impl<'a> PlayerController<'a> {
                         continue;
                     }
                     if reason == MPV_END_FILE_REASON_ERROR || error < 0 {
+                        if let Some(child) = self.child { unsafe { let _ = ShowWindow(child, SW_HIDE); } }
+                        if self.recovery_count < 4 {
+                            self.recovery_count += 1;
+                            self.force_sw_decode = true;
+                            if self.last_pos > 1.0 { self.pending_resume = Some(self.last_pos); }
+                            trigger_retry = true;
+                            continue;
+                        }
                         if self.last_pos > 1.0 {
                             self.pending_resume = Some(self.last_pos);
                         }
@@ -1055,6 +1121,9 @@ impl<'a> PlayerController<'a> {
                                 merge_action(&mut action, PlayerAction::StatusChanged);
                             }
                         }
+                        Some("idlix-skip-outro") => { if self.skip_outro() { merge_action(&mut action, PlayerAction::StatusChanged); } }
+                        Some("idlix-autonext-toggle") => { self.toggle_auto_next(store); merge_action(&mut action, PlayerAction::StatusChanged); }
+                        Some("idlix-episodes") => { self.toggle_episodes_drawer(); merge_action(&mut action, PlayerAction::StatusChanged); }
                         Some("idlix-dismiss-up-next") => {
                             self.dismiss_up_next();
                             merge_action(&mut action, PlayerAction::StatusChanged);
@@ -1107,12 +1176,23 @@ impl<'a> PlayerController<'a> {
                     self.last_dur = dur;
                 }
                 let is_ep = self.request.as_ref().is_some_and(PlayRequest::is_episode);
+                self.overlay.auto_next = self.settings.autoplay_next;
+                if let Some(req) = &self.request {
+                    self.overlay.episodes = req.playlist.iter().map(|e| (e.title.clone(), e.has_video(), true)).collect();
+                    self.overlay.current_episode = req.playlist_index;
+                    if let Some(mpv) = &self.mpv {
+                        mpv.command_async(&["script-message", "idlix-osc-episodes", if is_ep { "yes" } else { "no" }, if self.find_prev_playable_index().is_some() { "yes" } else { "no" }, if self.find_next_playable_index().is_some() { "yes" } else { "no" }, if self.overlay.drawer_open { "yes" } else { "no" }]);
+                    }
+                }
                 self.overlay.skip_intro_visible = should_show_skip_intro(
                     is_ep,
                     self.settings.skip_intro_secs,
                     self.skip_intro_done,
                     self.last_pos,
                 );
+                self.overlay.skip_outro_visible = is_ep && self.settings.skip_outro_secs > 0
+                    && self.last_dur > 120.0 && self.last_dur - self.last_pos <= self.settings.skip_outro_secs as f64
+                    && self.last_dur - self.last_pos > 0.0;
                 let next_idx = self.find_next_playable_index();
                 if let Some(secs_left) = should_show_up_next(
                     self.settings.autoplay_next,
@@ -1246,6 +1326,9 @@ impl<'a> PlayerController<'a> {
                     return PlayerAction::None;
                 }
             }
+            0x4e => { if !self.skip_outro() { return PlayerAction::None; } }
+            0x41 => { if let Some(store) = self.store { self.toggle_auto_next(store); } }
+            0x45 => { self.toggle_episodes_drawer(); if let Some(mpv) = &self.mpv { mpv.command_async(&["script-message", "idlix-osc-episodes", "yes", "yes", "yes", if self.overlay.drawer_open { "yes" } else { "no" }]); } }
             0x42 => {
                 if let Some(store) = self.store {
                     if !self.bookmark_current_scene(store, "") {
@@ -1256,6 +1339,7 @@ impl<'a> PlayerController<'a> {
                 }
             }
             0x1b | 0x08 => {
+                if self.overlay.drawer_open { self.overlay.drawer_open = false; return PlayerAction::StatusChanged; }
                 if self.overlay.is_fullscreen {
                     self.overlay.is_fullscreen = false;
                     return PlayerAction::ToggleFullscreen;

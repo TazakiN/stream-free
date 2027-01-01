@@ -1092,6 +1092,8 @@ pub struct AppSettings {
     #[serde(deserialize_with = "de_i64_default")]
     pub skip_intro_secs: i64,
     #[serde(deserialize_with = "de_i64_default")]
+    pub skip_outro_secs: i64,
+    #[serde(deserialize_with = "de_i64_default")]
     pub window_width: i64,
     #[serde(deserialize_with = "de_i64_default")]
     pub window_height: i64,
@@ -1113,6 +1115,7 @@ impl Default for AppSettings {
             volume_boost: false,
             autoplay_next: true,
             skip_intro_secs: 85,
+            skip_outro_secs: 90,
             window_width: 1360,
             window_height: 860,
             window_maximized: false,

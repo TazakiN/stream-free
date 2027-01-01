@@ -2309,7 +2309,8 @@ fn render_player_overlay(
         fill_rect(ctx.d2d, rect_f(0.0, PLAYER_BAR_H - 1.0, w, 1.0), BORDER);
 
         draw_button(ctx, state, 12.0, 7.0, 82.0, 30.0, "← Back", SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 6.0, &ctx.d2d.caption, HitAction::PlayerLeave);
-        draw_text_vcenter(ctx.d2d, &truncate_chars(&state.player_title, 56), &ctx.d2d.caption, rect_f(106.0, 7.0, (w - 490.0).max(120.0), 30.0), TEXT_PRIMARY);
+        draw_button(ctx, state, 100.0, 7.0, 92.0, 30.0, "Episodes (E)", SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 6.0, &ctx.d2d.caption, HitAction::PlayerEpisodes);
+        draw_text_vcenter(ctx.d2d, &truncate_chars(&state.player_title, 56), &ctx.d2d.caption, rect_f(198.0, 7.0, (w - 582.0).max(120.0), 30.0), TEXT_PRIMARY);
 
         let mut rx = w - 12.0;
         rx -= 36.0;
@@ -2326,6 +2327,10 @@ fn render_player_overlay(
             rx -= 118.0;
             draw_button(ctx, state, rx, 7.0, 110.0, 30.0, "Skip Intro »", ACCENT, ACCENT_HOVER, TEXT_PRIMARY, None, 6.0, &ctx.d2d.caption, HitAction::PlayerSkipIntro);
         }
+        if ov.skip_outro_visible {
+            rx -= 118.0;
+            draw_button(ctx, state, rx, 7.0, 110.0, 30.0, "Skip Outro (N)", ACCENT, ACCENT_HOVER, TEXT_PRIMARY, None, 6.0, &ctx.d2d.caption, HitAction::PlayerSkipOutro);
+        }
         if let Some(next_title) = &ov.up_next_text {
             let lbl = format!("Next: {} ({}s)", truncate_chars(next_title, 18), ov.up_next_countdown);
             let (tw, _) = measure_text(ctx.d2d, &lbl, &ctx.d2d.caption, 260.0);
@@ -2333,6 +2338,20 @@ fn render_player_overlay(
             rx -= bw + 34.0;
             draw_button(ctx, state, rx, 7.0, bw, 30.0, &lbl, GREEN, rgba(0x5e, 0xe8, 0x82, 1.0), BG, None, 6.0, &ctx.d2d.caption, HitAction::PlayerPlayUpNext);
             draw_button(ctx, state, rx + bw + 4.0, 7.0, 24.0, 30.0, "×", SURFACE_ALT, ACCENT, TEXT_MUTED, None, 6.0, &ctx.d2d.caption, HitAction::PlayerDismissUpNext);
+        }
+    }
+
+    if ov.drawer_open {
+        let dw = 360.0_f32.min(w * 0.42);
+        let dx = w - dw;
+        fill_rect(ctx.d2d, rect_f(dx, 0.0, dw, h), rgba(0x11, 0x11, 0x16, 0.97));
+        fill_rect(ctx.d2d, rect_f(dx, 0.0, 1.0, h), BORDER);
+        draw_text_vcenter(ctx.d2d, "Episodes", &ctx.d2d.subheading, rect_f(dx + 16.0, 12.0, dw - 90.0, 30.0), TEXT_PRIMARY);
+        draw_button(ctx, state, dx + dw - 82.0, 10.0, 66.0, 30.0, if ov.auto_next { "Auto: On" } else { "Auto: Off" }, SURFACE_ALT, ACCENT, TEXT_PRIMARY, Some(BORDER), 5.0, &ctx.d2d.caption, HitAction::PlayerToggleAutoNext);
+        for (i, (title, playable, _watched)) in ov.episodes.iter().enumerate().take(((h - 64.0) / 50.0).max(0.0) as usize) {
+            let y = 54.0 + i as f32 * 50.0;
+            let label = format!("{}{} {}", if i == ov.current_episode { "▶ " } else { "" }, i + 1, truncate_chars(title, 27));
+            draw_button(ctx, state, dx + 12.0, y, dw - 24.0, 42.0, &label, if i == ov.current_episode { rgba(0xd5, 0, 0x32, 0.22) } else { SURFACE_ALT }, ACCENT, if *playable { TEXT_PRIMARY } else { TEXT_MUTED }, Some(BORDER), 6.0, &ctx.d2d.caption, HitAction::PlayerEpisode(i));
         }
     }
 

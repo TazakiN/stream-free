@@ -1121,6 +1121,7 @@ impl App {
                     crate::imaging::cache_stats()
                 };
                 if let Some(updated) = dialogs::show_settings_dialog(self.hwnd, self.store, stats, &mut clear_fn) {
+                    self.player.refresh_settings(&updated);
                     let budget = if updated.low_ram_mode { 2 * 1024 * 1024 } else { 24 * 1024 * 1024 };
                     self.images.set_budget_bytes(budget);
                     if updated.low_ram_mode {
@@ -1492,6 +1493,17 @@ impl App {
                 self.player.skip_intro();
                 self.invalidate();
             }
+            HitAction::PlayerSkipOutro => { self.player.skip_outro(); self.invalidate(); }
+            HitAction::PlayerEpisodes => { self.player.toggle_episodes_drawer(); self.invalidate(); }
+            HitAction::PlayerEpisode(index) => {
+                if let Some(title) = self.player.play_episode_at(index, self.hwnd, &self.api) {
+                    self.state.player_title = title;
+                    self.player.toggle_episodes_drawer();
+                    self.player.resize(self.player_target_rect());
+                    self.invalidate();
+                }
+            }
+            HitAction::PlayerToggleAutoNext => { self.player.toggle_auto_next(self.store); self.invalidate(); }
             HitAction::PlayerPlayUpNext => {
                 if let Some(title) = self.player.play_next(self.hwnd, &self.api) {
                     self.state.player_title = title;

@@ -623,7 +623,8 @@ const QUALITY_OPTIONS: [(i64, &str); 5] = [
     (360, "360p"),
     (0, "Unlimited (0)"),
 ];
-const SKIP_OPTIONS: [(i64, &str); 3] = [(60, "60s"), (85, "85s"), (90, "90s")];
+const SKIP_OPTIONS: [(i64, &str); 4] = [(0, "Off"), (60, "60s"), (85, "85s (Default)"), (90, "90s")];
+const SKIP_OUTRO_OPTIONS: [(i64, &str); 4] = [(0, "Off"), (60, "Last 60s"), (90, "Last 90s (Default)"), (120, "Last 120s")];
 const SUB_LANG_OPTIONS: [(&str, &str); 3] = [
     ("id", "Indonesian (id)"),
     ("en", "English (en)"),
@@ -690,6 +691,7 @@ struct SettingsState<'a> {
     hwdec: HWND,
     max_quality: HWND,
     skip_intro: HWND,
+    skip_outro: HWND,
     sub_lang: HWND,
     audio_lang: HWND,
     sub_ass: HWND,
@@ -703,7 +705,8 @@ impl<'a> SettingsState<'a> {
     unsafe fn apply_settings(&self, s: &AppSettings) {
         set_combo_sel(self.hwdec, find_str_idx(&HWDEC_OPTIONS, &s.hwdec));
         set_combo_sel(self.max_quality, find_i64_idx(&QUALITY_OPTIONS, s.max_quality, 0));
-        set_combo_sel(self.skip_intro, find_i64_idx(&SKIP_OPTIONS, s.skip_intro_secs, 1));
+        set_combo_sel(self.skip_intro, find_i64_idx(&SKIP_OPTIONS, s.skip_intro_secs, 2));
+        set_combo_sel(self.skip_outro, find_i64_idx(&SKIP_OUTRO_OPTIONS, s.skip_outro_secs, 2));
         let sub_key = if !s.sub_enabled || s.sub_lang.eq_ignore_ascii_case("off") {
             "off"
         } else {
@@ -723,6 +726,7 @@ impl<'a> SettingsState<'a> {
             QUALITY_OPTIONS[get_combo_sel(self.max_quality).min(QUALITY_OPTIONS.len() - 1)].0;
         let skip_intro_secs =
             SKIP_OPTIONS[get_combo_sel(self.skip_intro).min(SKIP_OPTIONS.len() - 1)].0;
+        let skip_outro_secs = SKIP_OUTRO_OPTIONS[get_combo_sel(self.skip_outro).min(SKIP_OUTRO_OPTIONS.len() - 1)].0;
         let sub_lang =
             SUB_LANG_OPTIONS[get_combo_sel(self.sub_lang).min(SUB_LANG_OPTIONS.len() - 1)].0;
         let sub_enabled = sub_lang != "off";
@@ -738,6 +742,7 @@ impl<'a> SettingsState<'a> {
         self.store.update_setting("max_quality", &json!(max_quality));
         self.store
             .update_setting("skip_intro_secs", &json!(skip_intro_secs));
+        self.store.update_setting("skip_outro_secs", &json!(skip_outro_secs));
         self.store.update_setting("sub_lang", &json!(sub_lang));
         self.store.update_setting("sub_enabled", &json!(sub_enabled));
         self.store.update_setting("audio_lang", &json!(audio_lang));
@@ -864,6 +869,7 @@ pub fn show_settings_dialog(
         hwdec: HWND::default(),
         max_quality: HWND::default(),
         skip_intro: HWND::default(),
+        skip_outro: HWND::default(),
         sub_lang: HWND::default(),
         audio_lang: HWND::default(),
         sub_ass: HWND::default(),
@@ -877,7 +883,7 @@ pub fn show_settings_dialog(
         owner,
         "IDLIX Settings",
         500,
-        490,
+        540,
         |dlg, theme| unsafe {
             let st = &mut *s_ref;
             let f = theme.font;
@@ -891,6 +897,7 @@ pub fn show_settings_dialog(
             let hwdec_labels: Vec<&str> = HWDEC_OPTIONS.iter().map(|(_, l)| *l).collect();
             let qual_labels: Vec<&str> = QUALITY_OPTIONS.iter().map(|(_, l)| *l).collect();
             let skip_labels: Vec<&str> = SKIP_OPTIONS.iter().map(|(_, l)| *l).collect();
+            let skip_outro_labels: Vec<&str> = SKIP_OUTRO_OPTIONS.iter().map(|(_, l)| *l).collect();
             let sub_labels: Vec<&str> = SUB_LANG_OPTIONS.iter().map(|(_, l)| *l).collect();
             let audio_labels: Vec<&str> = AUDIO_LANG_OPTIONS.iter().map(|(_, l)| *l).collect();
             let ass_labels: Vec<&str> = SUB_ASS_OPTIONS.iter().map(|(_, l)| *l).collect();
@@ -904,7 +911,11 @@ pub fn show_settings_dialog(
             y += row;
 
             make_label(dlg, "Skip Intro Length", lbl_x, y + 3, lbl_w, 22, 0, f);
-            st.skip_intro = make_combo(dlg, &skip_labels, 1, ctl_x, y, ctl_w, ID_SET_SKIP, f);
+            st.skip_intro = make_combo(dlg, &skip_labels, 2, ctl_x, y, ctl_w, ID_SET_SKIP, f);
+            y += row;
+
+            make_label(dlg, "Skip Outro Window", lbl_x, y + 3, lbl_w, 22, 0, f);
+            st.skip_outro = make_combo(dlg, &skip_outro_labels, 2, ctl_x, y, ctl_w, 119, f);
             y += row;
 
             make_label(dlg, "Subtitle Language", lbl_x, y + 3, lbl_w, 22, 0, f);
@@ -1015,8 +1026,11 @@ pub fn show_shortcuts_dialog(owner: HWND) {
          Left / Right     Seek -10s / +10s\n\
          Up / Down        Volume +5 / -5\n\
          M                Mute / Unmute\n\
-         F / F11          Toggle Fullscreen\n\
+         E                Toggle Episodes drawer\n\
          S                Skip Intro\n\
+         N                Skip Outro / Next Episode\n\
+         A                Toggle Auto-Next Episode\n\
+         F / F11          Toggle Fullscreen\n\
          B                Bookmark Scene\n\
          Esc / Backspace  Exit Fullscreen / Back\n\
          \n\
@@ -1412,7 +1426,7 @@ mod tests {
         assert_eq!(find_i64_idx(&QUALITY_OPTIONS, 360, 0), 3);
         assert_eq!(find_i64_idx(&QUALITY_OPTIONS, 0, 0), 4);
         assert_eq!(find_i64_idx(&QUALITY_OPTIONS, 999, 0), 0);
-        assert_eq!(find_i64_idx(&SKIP_OPTIONS, 90, 1), 2);
+        assert_eq!(find_i64_idx(&SKIP_OPTIONS, 90, 2), 3);
         assert_eq!(find_i64_idx(&SKIP_OPTIONS, 999, 1), 1);
         assert_eq!(
             format_cache_stats((12, 2_097_152)),

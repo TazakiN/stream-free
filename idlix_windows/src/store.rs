@@ -1569,6 +1569,7 @@ fn coerce_setting(key: &str, value: &Value) -> Value {
             let clamped = match key {
                 "max_quality" => num.clamp(0, 2160),
                 "skip_intro_secs" => num.clamp(0, 300),
+                "skip_outro_secs" => num.clamp(0, 300),
                 "window_width" => num.clamp(640, 7680),
                 "window_height" => num.clamp(480, 4320),
                 _ => num,
@@ -2496,6 +2497,7 @@ mod tests {
         assert!(d.sub_enabled);
         assert!(d.autoplay_next);
         assert_eq!(d.skip_intro_secs, 85);
+        assert_eq!(d.skip_outro_secs, 90);
 
         assert_eq!(s.update_setting("hwdec", &json!("vaapi")).hwdec, "auto");
         assert_eq!(s.update_setting("hwdec", &json!("vaapi-copy")).hwdec, "auto");
@@ -2509,6 +2511,8 @@ mod tests {
         assert_eq!(s.update_setting("max_quality", &json!(9999)).max_quality, 2160);
         assert_eq!(s.update_setting("max_quality", &json!(-5)).max_quality, 0);
         assert_eq!(s.update_setting("skip_intro_secs", &json!(999)).skip_intro_secs, 300);
+        assert_eq!(s.update_setting("skip_outro_secs", &json!(999)).skip_outro_secs, 300);
+        assert_eq!(s.update_setting("skip_outro_secs", &json!(-2)).skip_outro_secs, 0);
         assert_eq!(s.update_setting("window_width", &json!(10)).window_width, 640);
         assert_eq!(s.update_setting("window_width", &json!(99999)).window_width, 7680);
         assert_eq!(s.update_setting("window_height", &json!(10)).window_height, 480);
